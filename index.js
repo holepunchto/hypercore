@@ -244,6 +244,10 @@ class Hypercore extends EventEmitter {
     if (opts.checkout !== undefined && !opts.name && !opts.atom) {
       throw ASSERTION('Checkouts are only supported on atoms or named sessions', this.discoveryKey)
     }
+    if (this.weak === true && opts.weak !== undefined && !opts.weak) {
+      // a weak session does not keep the core open, so it cannot hand out one that does
+      throw ASSERTION('Cannot make a strong session on a weak session', this.discoveryKey)
+    }
 
     const wait = opts.wait === false ? false : this.wait
     const writable = opts.writable === undefined ? !this._readonly : opts.writable === true

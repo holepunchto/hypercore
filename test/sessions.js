@@ -201,4 +201,22 @@ test('core.activeSessions', async (t) => {
   await t.execution(orphaned)
 })
 
+test('weak sessions cannot make strong sessions', async (t) => {
+  const core = await create(t)
+
+  const weakSession = core.session({ weak: true })
+  await weakSession.ready()
+
+  t.exception(() => weakSession.session({ weak: false }), /Cannot make a strong session/)
+  t.exception(() => weakSession.session({ weak: null }), /Cannot make a strong session/)
+
+  const inherited = weakSession.session()
+  await inherited.ready()
+  t.is(inherited.weak, true, 'inherits weak')
+  t.is(core.core.activeSessions, 1, 'only the main session is active')
+
+  await inherited.close()
+  await weakSession.close()
+})
+
 function noop() {}
