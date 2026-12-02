@@ -204,7 +204,6 @@ test('core.activeSessions', async (t) => {
 test('re-opening the core from an orphaned listener stops onidle', async (t) => {
   const db = await createStorage(t)
   const core = Hypercore.createCore(db) // autoClose: false, like corestore
-  t.teardown(() => core.close().catch(noop), { order: 1 })
 
   let idle = 0
   core.onidle = () => {
@@ -218,9 +217,10 @@ test('re-opening the core from an orphaned listener stops onidle', async (t) => 
   await weakSession.ready()
 
   let revived = null
-  weakSession.on('orphaned', () => {
+  const onorphaned = () => {
     revived = new Hypercore(null, null, { core }) // the owner takes a strong ref back
-  })
+  }
+  weakSession.on('orphaned', onorphaned)
 
   await s.close()
 
@@ -228,9 +228,17 @@ test('re-opening the core from an orphaned listener stops onidle', async (t) => 
   t.is(core.orphaned, false, 'no longer orphaned')
   t.is(idle, 0, 'onidle not called while a session is open')
 
+  // otherwise closing it just opens another one
+  weakSession.off('orphaned', onorphaned)
+
   await revived.ready()
   await revived.close()
   await weakSession.close()
+
+  t.is(core.activeSessions, 0, 'no sessions left open')
+
+  await core.close()
+  await db.close()
 })
 
 test('weak sessions cannot make strong sessions', async (t) => {

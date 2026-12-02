@@ -88,6 +88,7 @@ class Hypercore extends EventEmitter {
     this.preload = null
     this.closing = null
     this.opening = null
+    this.orphaned = false
 
     this._readonly = opts.writable === false
     this._preappend = preappend.bind(this)
@@ -739,7 +740,7 @@ class Hypercore extends EventEmitter {
 
     if (this.weak === false) {
       this.core.activeSessions--
-      core.activeSessions++
+      if (core.activeSessions++ === 0) core.orphaned = false
     }
 
     if (this._monitorIndex >= 0) {
