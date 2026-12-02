@@ -193,12 +193,12 @@ test('core.activeSessions', async (t) => {
     'core.allSessions() includes weak as well'
   )
 
-  const sessionsIdle = new Promise(resolve => weakSession.on('sessions-idle', resolve))
+  const orphaned = new Promise((resolve) => weakSession.on('orphaned', resolve))
 
   await core.close()
   await s.close()
 
-  await t.execution(sessionsIdle)
+  await t.execution(orphaned)
 })
 
 function noop() {}
