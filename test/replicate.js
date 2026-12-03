@@ -3733,3 +3733,5 @@ test('block resolved while processing is not leaked in other peers wants', async
   t.is(handles.length, 0, 'no BlockRequest left in remaining peers LocalWants')
   t.is(retained.length, 0, 'no disconnected peer retained via a stale BlockRequest')
 })
+
+function noop() {}
