@@ -3673,4 +3673,65 @@ test('stream that closes while the core opens is not attached', async function (
   await core.close()
 })
 
+test('block resolved while processing is not leaked in other peers wants', async function (t) {
+  const writer = await create(t)
+  await writer.append(b4a.from('a'))
+
+  const reader = await create(t, writer.key)
+  const empty = await create(t, writer.key) // peer without the block -> reader wants it there
+
+  replicate(reader, empty, t)
+  await eventFlush()
+
+  // While the block data is still being processed, the core grows. The resulting
+  // upgrade resolves the block locally (it is already in the bitfield).
+  let verified = null
+  const done = new Promise((resolve) => {
+    verified = resolve
+  })
+
+  // Monkey patch so we simulate a slow verify,
+  // which used to trigger a race condition, causing a leak)
+  const verify = reader.core.verify.bind(reader.core)
+  reader.core.verify = async function (data, peer) {
+    const res = await verify(data, peer)
+    if (data.block && data.block.index === 0) {
+      const appended = new Promise((resolve) => reader.once('append', resolve))
+      await writer.append(b4a.from('b'))
+      await appended
+      // wait for the local resolution to complete while still "processing"
+      while (reader.replicator._blocks.get(0) !== null) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      verified()
+    }
+    return res
+  }
+
+  const streams = replicate(reader, writer, t)
+
+  t.alike(await reader.get(0), b4a.from('a'))
+  await done
+
+  // disconnect the writer, its Peer should now be collectable
+  await unreplicate(streams)
+
+  const handles = []
+  for (const peer of reader.replicator.peers) {
+    for (const w of peer.wants.wants.values()) {
+      for (const handle of w.handles) handles.push(handle)
+    }
+  }
+
+  const retained = []
+  for (const handle of handles) {
+    for (const req of handle.inflight || []) {
+      if (!reader.replicator.peers.includes(req.peer)) retained.push(req.peer)
+    }
+  }
+
+  t.is(handles.length, 0, 'no BlockRequest left in remaining peers LocalWants')
+  t.is(retained.length, 0, 'no disconnected peer retained via a stale BlockRequest')
+})
+
 function noop() {}
