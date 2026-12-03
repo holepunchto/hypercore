@@ -3673,7 +3673,7 @@ test('stream that closes while the core opens is not attached', async function (
   await core.close()
 })
 
-test.solo('block resolved while processing is not leaked in other peers wants', async function (t) {
+test('block resolved while processing is not leaked in other peers wants', async function (t) {
   const writer = await create(t)
   await writer.append(b4a.from('a'))
 
