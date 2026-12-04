@@ -2110,6 +2110,42 @@ test('uses hotswaps to avoid long download tail', async (t) => {
   t.ok(slowPeer.stats.wireData.rx > 0, 'sanity check: still received data from slow peer')
 })
 
+test('explicit get is hotswapped to an idle peer right away', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const get = reader.get(1)
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 2, 100)
+
+  for (const peer of reader.replicator.peers) {
+    t.is(peer.inflight, 1, 'requested from both peers')
+  }
+  t.is(reader.replicator.stats.hotswaps, 1)
+  t.alike(await get, b4a.from('b'))
+})
+
+test('explicit get upgrades an inflight range block so it is hotswapped', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const range = reader.download({ start: 1, end: 2 })
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 1, 100)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  t.is(reader.replicator.stats.wireRequest.tx, tx + 1, 'range block is not hotswapped eagerly')
+  t.is(reader.replicator.stats.hotswaps, 0)
+
+  const get = reader.get(1)
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 2, 100)
+
+  for (const peer of reader.replicator.peers) {
+    t.is(peer.inflight, 1, 'requested from both peers')
+  }
+  t.is(reader.replicator.stats.hotswaps, 1)
+  t.alike(await get, b4a.from('b'))
+  await range.done()
+})
+
 test('multiple peers with the same remotePublicKey', async (t) => {
   const core = await create(t)
   const peer1 = await create(t, core.key)
@@ -3631,6 +3667,28 @@ async function waitForBackoffs(peer, backoffs) {
   while (peer.stats.backoffs < backoffs) {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
+}
+
+async function createHotswapReader(t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c', 'd'])
+
+  const b = await create(t, a.key)
+  const c = await create(t, a.key)
+  replicate(a, b, t)
+  replicate(a, c, t)
+  await b.download({ start: 0, end: 3 }).done()
+  await c.download({ start: 1, end: 4 }).done()
+
+  const reader = await create(t, a.key)
+  replicateDebugStream(b, reader, t, { latency: 150 })
+  replicateDebugStream(c, reader, t, { latency: 150 })
+
+  await reader.get(0)
+  await reader.get(3)
+  await until(() => reader.replicator.peers.every((p) => p._remoteHasBlock(1)))
+
+  return { reader, b, c }
 }
 
 async function until(fn, ms = 5000) {
