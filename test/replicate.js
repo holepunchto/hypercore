@@ -2124,6 +2124,20 @@ test('explicit get is hotswapped to an idle peer right away', async (t) => {
   t.alike(await get, b4a.from('b'))
 })
 
+test('concurrent explicit gets are all hotswapped', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const gets = Promise.all([reader.get(1), reader.get(2)])
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 4, 100)
+
+  for (const peer of reader.replicator.peers) {
+    t.is(peer.inflight, 2, 'both blocks requested from both peers')
+  }
+  t.is(reader.replicator.stats.hotswaps, 2)
+  t.alike(await gets, [b4a.from('b'), b4a.from('c')])
+})
+
 test('explicit get upgrades an inflight range block so it is hotswapped', async (t) => {
   const { reader } = await createHotswapReader(t)
 
