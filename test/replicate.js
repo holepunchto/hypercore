@@ -3734,4 +3734,34 @@ test('block resolved while processing is not leaked in other peers wants', async
   t.is(retained.length, 0, 'no disconnected peer retained via a stale BlockRequest')
 })
 
+test('timed-out and cancelled block requests are removed from replicator._queued with no peers', async function (t) {
+  const core = await create(t, crypto.keyPair().publicKey)
+
+  for (let i = 0; i < 5; i++) {
+    await t.exception(core.get(i, { timeout: 1 }), /REQUEST_TIMEOUT/)
+  }
+
+  t.is(core.replicator._queued.length, 0, 'no timed-out BlockRequest left in _queued')
+  t.is(core.replicator._blocks.isEmpty(), true, 'no timed-out BlockRequest left in _blocks')
+
+  const session = core.session()
+  await session.ready()
+
+  const pending = []
+  for (let i = 0; i < 5; i++) {
+    pending.push(t.exception(session.get(i), /REQUEST_CANCELLED|SESSION_CLOSED/))
+  }
+
+  while (core.replicator._queued.length < 5) {
+    await eventFlush()
+  }
+  t.is(core.replicator._queued.length, 5, 'requests queued before session close')
+
+  await session.close()
+  await Promise.all(pending)
+
+  t.is(core.replicator._queued.length, 0, 'no cancelled BlockRequest left in _queued')
+  t.is(core.replicator._blocks.isEmpty(), true, 'no cancelled BlockRequest left in _blocks')
+})
+
 function noop() {}
