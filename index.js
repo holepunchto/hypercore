@@ -892,16 +892,7 @@ class Hypercore extends EventEmitter {
       throw ASSERTION('count range is invalid', this.discoveryKey)
     }
 
-    if (this.state.isDefault()) return this.core.bitfield.countSet(start, end - start)
-
-    let count = 0
-
-    const stream = this.state.storage.createBlockStream({ gte: start, lt: end })
-    for await (const block of stream) {
-      if (block !== null) count++
-    }
-
-    return count
+    return this.state.countBlocks(start, end)
   }
 
   async get(index, opts) {
