@@ -2160,6 +2160,25 @@ test('explicit get upgrades an inflight range block so it is hotswapped', async 
   await range.done()
 })
 
+test('eager hotswap skips a peer that is not uploading', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  // simulate a remote that signalled uploads are off, ie it will never answer a request
+  const [idle, uploader] = reader.replicator.peers
+  idle.remoteUploading = false
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const get = reader.get(1)
+  await until(() => uploader.inflight === 1, 100)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  t.is(idle.remoteUploading, false, 'sanity check: peer is still flagged as not uploading')
+  t.is(idle.inflight, 0, 'no request sent to the non uploading peer')
+  t.is(reader.replicator.stats.hotswaps, 0, 'eager slot not spent on a peer that will not upload')
+  t.is(reader.replicator.stats.wireRequest.tx, tx + 1, 'only requested once')
+  t.alike(await get, b4a.from('b'))
+})
+
 test('multiple peers with the same remotePublicKey', async (t) => {
   const core = await create(t)
   const peer1 = await create(t, core.key)
