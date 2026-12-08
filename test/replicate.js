@@ -3148,8 +3148,6 @@ test('delayed updateAll clears timer after reorg skip', async function (t) {
 
 test('small wants - range request stall', async function (t) {
   t.plan(3)
-  Hypercore.enable(Hypercore.SMALL_WANTS)
-  t.teardown(() => Hypercore.enable(0))
 
   const core = await create(t)
   const blockLength = 20_000
