@@ -237,6 +237,83 @@ test('tailContiguousLength - truncation then sparse regrowth without a read', as
   t.is(b.tailContiguousLength, 10, 'downloaded regrown blocks restore the tail')
 })
 
+test('tailContiguousLength - shrinking reorg crops replaced blocks without a rescan', async function (t) {
+  const a = await create(t)
+  await a.append(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+
+  const b = await create(t, a.key)
+  const streams = replicate(a, b, t)
+  await b.download({ start: 0, end: 10 }).done()
+
+  t.is(b.tailContiguousLength, 10)
+
+  await unreplicate(streams)
+
+  await a.truncate(3)
+  await a.append(['3b', '4b', '5b'])
+
+  const truncated = new Promise((resolve) => b.once('truncate', resolve))
+  replicate(a, b, t)
+  await truncated
+
+  t.is(b.length, 6)
+  t.is(b.fork, a.fork)
+
+  const scans = trackScans(b)
+  t.is(b.tailContiguousLength, 0, 'replaced blocks below the new length no longer count')
+  t.is(scans.length, 0, 'cropping the cached tail is enough, no rescan')
+
+  await b.download({ start: 3, end: 6 }).done()
+  t.is(b.tailContiguousLength, 6, 'downloading the replaced blocks restores the tail')
+})
+
+test('tailContiguousLength - truncation keeps the retained prefix cached without a rescan', async function (t) {
+  const a = await create(t)
+  await a.append(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+
+  const b = await create(t, a.key)
+  replicate(a, b, t)
+  await b.download({ start: 0, end: 10 }).done()
+
+  t.is(b.tailContiguousLength, 10)
+
+  const truncated = new Promise((resolve) => b.once('truncate', resolve))
+  await a.truncate(6)
+  await truncated
+
+  t.is(b.length, 6)
+  t.is(b.fork, a.fork)
+
+  const scans = trackScans(b)
+  t.is(b.tailContiguousLength, 6, 'the retained prefix is still the tail')
+  t.is(scans.length, 0, 'cropping the cached end does not rescan')
+})
+
+test('tailContiguousLength - truncation before the cached start rediscovers the earlier run', async function (t) {
+  const a = await create(t)
+  await a.append(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+
+  const b = await create(t, a.key)
+  replicate(a, b, t)
+  await b.download({ start: 0, end: 10 }).done()
+
+  t.is(b.tailContiguousLength, 10)
+
+  await b.clear(4, 6)
+  t.is(b.tailContiguousLength, 4)
+
+  const truncated = new Promise((resolve) => b.once('truncate', resolve))
+  await a.truncate(4)
+  await truncated
+
+  t.is(b.length, 4)
+  t.is(b.fork, a.fork)
+
+  const scans = trackScans(b)
+  t.is(b.tailContiguousLength, 4, 'the getter rebuilds from the earlier present run')
+  t.alike(scans, [{ method: 'lastUnset', position: 3 }])
+})
+
 test('tailContiguousLength - equal length reorg clears the replaced tail', async function (t) {
   const a = await create(t)
   await a.append(['a', 'b', 'c', 'd', 'e', 'f'])
