@@ -1,7 +1,5 @@
 const test = require('brittle')
-const { LocalWants, RemoteWants, WANT_BATCH } = require('../lib/wants.js')
-
-const MAX = 512
+const { LocalWants, RemoteWants, WANT_BATCH, MAX } = require('../lib/wants.js')
 
 test('local want - .add() returns obj', (t) => {
   const peer = {}
