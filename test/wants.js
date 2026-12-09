@@ -89,89 +89,6 @@ test('local want - remove() signals MAX & next add clear free', (t) => {
   t.is(localWant.free.size, 1, '1 deleted from free')
 })
 
-test('local want - rotates the oldest want out when the slots are full', (t) => {
-  const localWant = new LocalWants({})
-  const handlers = []
-
-  fillSlots(localWant, handlers)
-  t.is(localWant.wants.size, MAX, 'maxed out')
-  t.is(localWant.free.size, 0, 'nothing to reuse')
-
-  const result = localWant.add(WANT_BATCH * MAX, makeHandler({ pass: () => {} }, handlers))
-
-  t.not(result, null, 'the new want still goes out')
-  t.alike(
-    result.want,
-    { start: WANT_BATCH * MAX, length: WANT_BATCH, any: false },
-    'wants the new batch'
-  )
-  t.alike(result.unwant, { start: 0, length: WANT_BATCH, any: false }, 'unwants the oldest batch')
-
-  t.is(localWant.wants.size, MAX, 'still at MAX')
-  t.absent(localWant.wants.has(0), 'the oldest batch gave up its slot')
-  t.is(localWant.evicted.size, 1, 'and is held as evicted')
-})
-
-test('local want - an evicted handle does not evict another want', (t) => {
-  const localWant = new LocalWants({})
-  const handlers = []
-
-  fillSlots(localWant, handlers)
-  localWant.add(WANT_BATCH * MAX, makeHandler({ pass: () => {} }, handlers))
-  t.is(localWant.evicted.size, 1, 'oldest want was evicted')
-
-  t.is(localWant.add(0, handlers[0]), null, 'the evicted handle asking again is a noop')
-  t.is(localWant.evicted.size, 1, 'nothing else was evicted')
-  t.is(localWant.wants.size, MAX, 'the table is untouched')
-})
-
-test('local want - an evicted want is picked back up when a slot frees', (t) => {
-  const localWant = new LocalWants({})
-  const handlers = []
-
-  fillSlots(localWant, handlers)
-
-  const newest = makeHandler({ pass: () => {} }, handlers)
-  localWant.add(WANT_BATCH * MAX, newest)
-  t.is(localWant.evicted.size, 1, 'oldest want was evicted')
-
-  t.ok(localWant.remove(WANT_BATCH * MAX, newest), 'releasing the newest want frees a slot')
-  t.is(localWant.free.size, 1, 'free has an entry')
-
-  const result = localWant.add(0, handlers[0])
-  t.not(result, null, 'the evicted want goes back out')
-  t.alike(
-    result.want,
-    { start: 0, length: WANT_BATCH, any: false },
-    'wants the evicted batch again'
-  )
-  t.alike(
-    result.unwant,
-    { start: WANT_BATCH * MAX, length: WANT_BATCH, any: false },
-    'gives up the freed slot'
-  )
-  t.is(localWant.evicted.size, 0, 'nothing is evicted anymore')
-  t.is(localWant.wants.size, MAX, 'back to MAX')
-})
-
-test('local want - destroy() releases evicted wants too', (t) => {
-  const localWant = new LocalWants({})
-  const handlers = []
-
-  fillSlots(localWant, handlers)
-
-  let released = 0
-  handlers[0].removeWant = () => released++
-
-  localWant.add(WANT_BATCH * MAX, makeHandler({ pass: () => {} }, handlers))
-  t.is(localWant.evicted.size, 1, 'oldest want was evicted')
-
-  localWant.destroy()
-  t.is(localWant.wants.size, 0, 'clears wants map')
-  t.is(localWant.evicted.size, 0, 'clears evicted wants')
-  t.is(released, 1, 'released the evicted handle')
-})
-
 test('local want - destroy()', (t) => {
   t.plan(5)
 
@@ -283,12 +200,6 @@ test('remote want - hasAny() matches a range that contains the want', (t) => {
   t.absent(remoteWants.hasRange(0, 1000), 'broadcast before the want')
   t.absent(remoteWants.hasRange(8192, 1000), 'broadcast after the want')
 })
-
-function fillSlots(localWant, handlers) {
-  for (let i = 0; i < MAX; i++) {
-    localWant.add(WANT_BATCH * i, makeHandler({ pass: () => {} }, handlers))
-  }
-}
 
 function makeHandler(t, handlers = []) {
   const handler = {

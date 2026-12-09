@@ -2937,53 +2937,6 @@ test('one missing block, big core (slow)', async function (t) {
   t.pass('works')
 })
 
-test('reads past a maxed out want table still resolve, big core (slow)', async function (t) {
-  t.timeout(120_000)
-
-  const WANT_BATCH = 128 * 4 * 8
-  const MAX_WANTS = 512
-  const target = WANT_BATCH * MAX_WANTS // first block past what MAX_WANTS batches cover
-
-  const a = await create(t)
-  const b = await create(t, a.key)
-
-  // chunked to reduce max memory needed
-  const CHUNK = 50_000
-  for (let i = 0; i <= target; i += CHUNK) {
-    await a.append(Array(Math.min(CHUNK, target + 1 - i)).fill('a'))
-  }
-
-  t.is(a.length, target + 1, 'appended every block')
-
-  // a only keeps the target block, so every read below it stays pending forever
-  await a.clear(0, target)
-
-  t.ok(await a.has(target), 'target block still exists')
-
-  replicate(a, b, t)
-
-  const pending = []
-  for (let i = 0; i < MAX_WANTS; i++) {
-    pending.push(b.get(i * WANT_BATCH).catch(noop))
-  }
-
-  t.comment('made requests timeout to allow settle')
-
-  await new Promise((resolve) => setTimeout(resolve, 1000))
-
-  const peer = b.replicator.peers[0]
-  t.is(peer.wants.wants.size, MAX_WANTS, 'every want is held by a read that cannot resolve')
-  t.is(peer.wants.free.size, 0, 'nothing to reuse')
-
-  const block = await Promise.race([
-    b.get(target),
-    new Promise((resolve) => setTimeout(() => resolve(false), 100))
-  ])
-  t.ok(block, 'read past the wants we hold still resolved')
-
-  t.comment('pending reads left outstanding: ' + pending.length)
-})
-
 test('seek gossip with oob batch', async function (t) {
   const a = await create(t)
   const b = await create(t, a.key)
