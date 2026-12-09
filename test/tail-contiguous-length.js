@@ -1,4 +1,5 @@
 const test = require('brittle')
+const { once } = require('events')
 const { create, createStored, replicate, unreplicate, eventFlush } = require('./helpers')
 
 function trackScans(core) {
@@ -102,8 +103,9 @@ test('tailContiguousLength - a missing head retains the known tail across growth
 
   const scans = trackScans(b)
 
+  const appended = once(b, 'append')
   await a.append('5')
-  await b.update({ wait: true })
+  await appended
 
   t.is(b.length, 6)
   t.is(b.tailContiguousLength, 0)
@@ -130,12 +132,9 @@ test('tailContiguousLength - descending head downloads close the gap once', asyn
 
   const scans = trackScans(b)
 
-  await a.append('5')
-  await b.update({ wait: true })
-  await a.append('6')
-  await b.update({ wait: true })
-  await a.append('7')
-  await b.update({ wait: true })
+  const bAppended = once(b, 'append')
+  await a.append(['5', '6', '7'])
+  await bAppended
 
   t.is(b.length, 8)
   t.is(b.tailContiguousLength, 0)
