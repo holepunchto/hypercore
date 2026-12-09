@@ -2947,7 +2947,13 @@ test('reads past a maxed out want table still resolve, big core (slow)', async f
   const a = await create(t)
   const b = await create(t, a.key)
 
-  await a.append(Array(target + 1).fill('a'))
+  // chunked to reduce max memory needed
+  const CHUNK = 50_000
+  for (let i = 0; i <= target; i += CHUNK) {
+    await a.append(Array(Math.min(CHUNK, target + 1 - i)).fill('a'))
+  }
+
+  t.is(a.length, target + 1, 'appended every block')
 
   // a only keeps the target block, so every read below it stays pending forever
   await a.clear(0, target)
