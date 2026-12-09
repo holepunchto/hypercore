@@ -13,7 +13,6 @@ const flat = require('flat-tree')
 const assert = require('nanoassert')
 
 const { SMALL_WANTS } = require('./lib/feature-flags')
-const { UPDATE_COMPAT } = require('./lib/wants')
 const MarkBitfield = require('./lib/mark-bitfield')
 
 const inspect = require('./lib/inspect')
@@ -123,8 +122,7 @@ class Hypercore extends EventEmitter {
   static SMALL_WANTS = SMALL_WANTS
 
   static enable(flag) {
-    const enableCompat = (flag & SMALL_WANTS) === 0
-    UPDATE_COMPAT(enableCompat)
+    // noop, small wants now default and future flags go here
   }
 
   static setRecoveryPeers(peers) {
