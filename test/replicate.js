@@ -3825,4 +3825,94 @@ test('block resolved while processing is not leaked in other peers wants', async
   t.is(retained.length, 0, 'no disconnected peer retained via a stale BlockRequest')
 })
 
+test('a missing tree node leaves the other core replicating', async function (t) {
+  const writer = await create(t)
+  await writer.append(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+
+  const dir = await t.tmp()
+  let storage = null
+
+  async function openDamaged(key) {
+    if (storage) await storage.close()
+    storage = await createStorage(t, dir)
+    t.teardown(() => storage.close())
+    const core = new Hypercore(storage, key)
+    t.teardown(() => core.close())
+    await core.ready()
+    return core
+  }
+
+  const healthy = await create(t, writer.key)
+  let damaged = await openDamaged(writer.key)
+
+  const healthyLink = replicate(writer, healthy, t, { teardown: false })
+  const damagedLink = replicate(writer, damaged, t, { teardown: false })
+  await healthy.download({ start: 0, end: writer.length }).done()
+  await damaged.download({ start: 0, end: writer.length }).done()
+  await unreplicate(healthyLink)
+  await unreplicate(damagedLink)
+
+  const reader = await create(t, writer.key)
+  const lengthLink = replicate(healthy, reader, t, { teardown: false })
+  await reader.update({ wait: true })
+  await unreplicate(lengthLink)
+  t.is(reader.length, writer.length)
+  t.absent(await reader.has(3))
+
+  const tx = damaged.core.storage.write()
+  tx.deleteTreeNode(4) // block 3's proof reads this node
+  await tx.flush()
+  const key = damaged.key
+  await damaged.close()
+  damaged = await openDamaged(key)
+
+  const other = await create(t)
+  await other.append(['w', 'x', 'y', 'z'])
+  const otherReader = await create(t, other.key)
+
+  const n1 = new NoiseSecretStream(true)
+  const n2 = new NoiseSecretStream(false)
+  const errors = []
+  n1.on('error', (err) => errors.push(err))
+  n2.on('error', (err) => errors.push(err))
+  n1.rawStream.pipe(n2.rawStream).pipe(n1.rawStream)
+  t.teardown(() => {
+    n1.destroy()
+    n2.destroy()
+  })
+
+  damaged.replicate(n1, { keepAlive: false })
+  other.replicate(n1, { keepAlive: false })
+  reader.replicate(n2, { keepAlive: false })
+  otherReader.replicate(n2, { keepAlive: false })
+
+  const giveUp = (ms) =>
+    new Promise((resolve) =>
+      setTimeout(resolve, ms, Object.assign(new Error('hung'), { code: 'HUNG' }))
+    )
+
+  const [missing, otherBlock] = await Promise.all([
+    Promise.race([
+      reader.get(3, { timeout: 1000 }).then(
+        (block) => block,
+        (err) => err
+      ),
+      giveUp(1500)
+    ]),
+    Promise.race([
+      otherReader.get(1).then(
+        (block) => block,
+        (err) => err
+      ),
+      giveUp(1500)
+    ])
+  ])
+
+  t.is(missing.code, 'REQUEST_TIMEOUT', 'damaged core does not serve the block')
+  t.alike(otherBlock, b4a.from('x'), 'the other core still replicates')
+  t.is(errors.length, 0, 'stream stays open')
+  t.absent(n1.destroyed)
+  t.absent(n2.destroyed)
+})
+
 function noop() {}
