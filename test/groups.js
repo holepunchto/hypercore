@@ -57,6 +57,38 @@ test('groups - conflict', async function (t) {
   await b.close()
 })
 
+test('groups - indexed when set after data', async function (t) {
+  const a = await create(t)
+  await a.append('beep')
+
+  await a.setGroup(b4a.alloc(32, 1))
+
+  const group = await a.core.db.getGroup(b4a.alloc(32, 1))
+  const keys = await Array.fromAsync(a.core.db.createGroupUpdateStream(group))
+  t.alike(keys, [a.key])
+
+  await a.append('beep')
+
+  const updated = await Array.fromAsync(a.core.db.createGroupUpdateStream(group))
+  t.alike(updated, [a.key], 'still one entry after an update')
+})
+
+test('groups - indexed when opened with a group after data', async function (t) {
+  const dir = await t.tmp()
+  const a = new Hypercore(dir)
+  await a.append('beep')
+  await a.close()
+
+  const b = new Hypercore(dir, { group: b4a.alloc(32, 1) })
+  await b.ready()
+
+  const group = await b.core.db.getGroup(b4a.alloc(32, 1))
+  const keys = await Array.fromAsync(b.core.db.createGroupUpdateStream(group))
+  t.alike(keys, [b.key])
+
+  await b.close()
+})
+
 test('groups - core hook - ongroupupdate()', async function (t) {
   t.plan(2)
   const a = await create(t)
