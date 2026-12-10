@@ -168,6 +168,10 @@ const blockLocal = await core.get(44, { wait: false })
 
 Check if the core has all blocks between `start` and `end`.
 
+#### `const count = await core.count(start, end)`
+
+Count how many blocks between `start` and `end` the core has stored locally.
+
 #### `const updated = await core.update([options])`
 
 Waits for initial proof of the new core length until all `findingPeers` calls have finished.
@@ -653,6 +657,14 @@ Populated after `ready` has been emitted. Will be `0` before the event.
 #### `core.contiguousLength`
 
 How many blocks are contiguously available starting from the first block of this core.
+
+Populated after `ready` has been emitted. Will be `0` before the event.
+
+#### `core.tailContiguousLength`
+
+How many blocks are contiguously available locally, counting backward from the shared default core's current end until the first missing block. Will be `0` if the core is empty or its final block is missing.
+
+Like `core.contiguousLength`, this describes the shared default core, not the calling session's own end. Named sessions and snapshots can have a different `core.length` while still returning this shared count.
 
 Populated after `ready` has been emitted. Will be `0` before the event.
 

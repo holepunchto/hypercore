@@ -207,8 +207,8 @@ test('invalidRequest stat', async function (t) {
   b.replicator._inflight.add(invalidReq)
   peerForB.wireRequest.send(invalidReq)
 
-  // let request go through
-  await new Promise((resolve) => setTimeout(resolve, 500))
+  // a backs off before answering, so wait for the answer
+  await waitForBackoffs(peerForB, 1)
 
   t.is(a.core.replicator.stats.invalidRequests, 1)
   t.is(peerForA.stats.invalidRequests, 1)
@@ -216,6 +216,21 @@ test('invalidRequest stat', async function (t) {
 
   await a.close()
   await b.close()
+})
+
+test('paused peer requesting a cleared block', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c'])
+
+  const b = await create(t, a.key)
+  replicate(a, b, t)
+  await b.get(0)
+
+  a.replicator.peers[0].paused = true
+  await a.clear(2)
+
+  await t.exception(b.get(2, { timeout: 500 }), /REQUEST_TIMEOUT/)
+  t.ok(b.replicator.peers[0].stats.notAvailableBackoffs > 0, 'answered with no data')
 })
 
 test('invalidRequests backoff (slow)', async function (t) {
@@ -252,8 +267,8 @@ test('invalidRequests backoff (slow)', async function (t) {
     peerForB.wireRequest.send(invalidReq)
   }
 
-  // let request go through
-  await new Promise((resolve) => setTimeout(resolve, 7000))
+  // a backs off before answering, so wait for the answers
+  await waitForBackoffs(peerForB, 50)
 
   t.is(a.core.replicator.stats.invalidRequests, 50)
   t.is(peerForA.stats.invalidRequests, 50)
@@ -410,6 +425,40 @@ test('high latency reorg', async function (t) {
   t.is(a.fork, 1)
   t.is(a.fork, b.fork)
   t.is(same, 80)
+})
+
+test('remote truncation rejects every pending get on a removed block', async function (t) {
+  const a = await create(t)
+  const b = await create(t, a.key)
+
+  await a.append(['a', 'b', 'c', 'd', 'e', 'f'])
+
+  const s = replicate(a, b, t)
+  await b.get(0)
+  await unreplicate(s)
+
+  let rejected = 0
+  for (let i = 0; i < 3; i++) {
+    b.get(4).then(
+      () => t.fail('should not resolve'),
+      (err) => {
+        if (err.code === 'SNAPSHOT_NOT_AVAILABLE') rejected++
+      }
+    )
+  }
+
+  // each get reads storage first, so wait until all three are attached as requests
+  while (b.activeRequests.length < 3) await eventFlush()
+
+  await a.truncate(2)
+
+  const truncated = new Promise((resolve) => b.once('truncate', resolve))
+  replicate(a, b, t)
+  await truncated
+  await eventFlush()
+
+  t.is(b.fork, 1)
+  t.is(rejected, 3, 'all pending gets rejected')
 })
 
 test('invalid signature fails', async function (t) {
@@ -1254,6 +1303,152 @@ test('downloaded blocks are not unslabbed if bigger than half of slab size', asy
   )
 })
 
+test('a relay that cannot upgrade a peer still tells it its new length', async function (t) {
+  const a = await create(t)
+  const relay = await create(t, a.key)
+  const b = await create(t, a.key)
+
+  await a.append('a')
+  let s = replicate(a, relay, t, { teardown: false })
+  await relay.get(0)
+  await unreplicate(s)
+
+  // b holds only the roots of length 3, so neither it nor the relay can upgrade the other
+  await a.append(['b', 'c'])
+  s = replicate(a, b, t, { teardown: false })
+  await b.update({ wait: true })
+  await unreplicate(s)
+
+  replicate(relay, b, t)
+
+  await a.append(['d', 'e', 'f'])
+  s = replicate(a, relay, t, { teardown: false })
+  t.alike(await relay.get(5), b4a.from('f'))
+  await unreplicate(s)
+
+  s = replicate(a, b, t, { teardown: false })
+  await b.update({ wait: true })
+  await unreplicate(s)
+
+  await t.execution(b.get(5, { timeout: 5000 }), 'b gets the block from the relay')
+})
+
+test('a relay that catches up with a peer at once still tells it its new length', async function (t) {
+  let missed = 0
+
+  // the two catch-ups race, so one setup only sometimes lands the remote's sync mid-check
+  for (let i = 0; i < 10; i++) {
+    const a = await create(t)
+    const relay = await create(t, a.key)
+    const b = await create(t, a.key)
+
+    await a.append('a')
+    let s = replicate(a, relay, t, { teardown: false })
+    await relay.get(0)
+    await unreplicate(s)
+
+    await a.append(['b', 'c'])
+    s = replicate(a, b, t, { teardown: false })
+    await b.update({ wait: true })
+    await unreplicate(s)
+
+    const link = replicate(relay, b, t, { teardown: false })
+
+    await a.append(['d', 'e', 'f'])
+    const toRelay = replicate(a, relay, t, { teardown: false })
+    const toB = replicate(a, b, t, { teardown: false })
+    await Promise.all([relay.get(5), b.update({ wait: true })])
+    await unreplicate(toRelay)
+    await unreplicate(toB)
+
+    await b.get(5, { timeout: 1000 }).catch(() => missed++)
+    await unreplicate(link)
+  }
+
+  t.is(missed, 0, 'b got every block from the relay')
+})
+
+test('a peer that cannot upgrade a shorter one still acks its length', async function (t) {
+  const a = await create(t)
+  const relay = await create(t, a.key)
+  const b = await create(t, a.key)
+
+  await a.append(['a', 'b', 'c'])
+  let s = replicate(a, b, t, { teardown: false })
+  await b.update({ wait: true })
+  await unreplicate(s)
+
+  await a.append(['d', 'e', 'f'])
+  s = replicate(a, relay, t, { teardown: false })
+  await relay.get(5)
+  await unreplicate(s)
+
+  replicate(relay, b, t)
+
+  // nothing else holds the loop open while the update waits
+  const timeout = new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000, 'timed out')
+    t.teardown(() => clearTimeout(timer))
+  })
+  const updated = await Promise.race([b.update({ wait: true }), timeout])
+  t.is(updated, false, 'b stops waiting once the relay acks its length')
+})
+
+test('a relay that cannot upgrade a peer that catches up keeps one check for it', async function (t) {
+  const a = await create(t)
+  const relay = await create(t, a.key)
+  const b = await create(t, a.key)
+
+  await a.append(['a', 'b', 'c'])
+  let s = replicate(a, b, t, { teardown: false })
+  await b.update({ wait: true })
+  await unreplicate(s)
+
+  // b catches up from these, one length at a time
+  const sources = []
+  for (const block of ['d', 'e']) {
+    await a.append(block)
+    const source = await create(t, a.key)
+    s = replicate(a, source, t, { teardown: false })
+    await source.download({ start: 0, end: a.length }).done()
+    await unreplicate(s)
+    sources.push(source)
+  }
+
+  // the relay jumps to 10 with only the roots, so it cannot upgrade b
+  await a.append(['f', 'g', 'h', 'i', 'j'])
+  s = replicate(a, relay, t, { teardown: false })
+  await relay.update({ wait: true })
+  await unreplicate(s)
+
+  replicate(relay, b, t)
+  await until(() => relay.replicator.peers.length === 1)
+  const peer = relay.replicator.peers[0]
+  await until(() => peer.remoteLength === 3)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+
+  // the relay's checks for b finish only after b's next length has been processed
+  const canUpgrade = peer._canUpgrade.bind(peer)
+  let held = []
+  peer._canUpgrade = async function (length, fork) {
+    const check = peer.syncsProcessing === 0
+    const result = await canUpgrade(length, fork)
+    if (check) await new Promise((resolve) => held.push(resolve))
+    return result
+  }
+
+  for (const source of sources) {
+    const previous = held
+    held = []
+    replicate(b, source, t)
+    await until(() => held.length > 0)
+    for (const release of previous) release()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+
+  t.is(held.length, 1, 'one check in flight')
+})
+
 test('sparse replication without gossiping', async function (t) {
   t.plan(4)
 
@@ -1855,6 +2050,23 @@ test('seek against non sparse peer', async function (t) {
   t.is(offset, 0)
 })
 
+test('seek requests stay inside the seek range', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+
+  const b = await create(t, a.key)
+  replicate(a, b, t)
+  await b.get(3)
+
+  const s = { seeker: { start: 2, end: 4, bytes: 2, padding: 0 }, inflight: [] }
+  const random = Math.random
+  Math.random = () => 0.99 // start at block 3, which b has
+  b.replicator.peers[0]._requestSeek(s)
+  Math.random = random
+
+  t.is(s.inflight[0].hash.index, 4, 'block 2')
+})
+
 test('uses hotswaps to avoid long download tail', async (t) => {
   const core = await create(t)
   const slowCore = await create(t, core.key)
@@ -1896,6 +2108,75 @@ test('uses hotswaps to avoid long download tail', async (t) => {
     'sanity check: received more data from fast peer'
   )
   t.ok(slowPeer.stats.wireData.rx > 0, 'sanity check: still received data from slow peer')
+})
+
+test('explicit get is hotswapped to an idle peer right away', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const get = reader.get(1)
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 2, 100)
+
+  for (const peer of reader.replicator.peers) {
+    t.is(peer.inflight, 1, 'requested from both peers')
+  }
+  t.is(reader.replicator.stats.hotswaps, 1)
+  t.alike(await get, b4a.from('b'))
+})
+
+test('concurrent explicit gets are all hotswapped', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const gets = Promise.all([reader.get(1), reader.get(2)])
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 4, 100)
+
+  for (const peer of reader.replicator.peers) {
+    t.is(peer.inflight, 2, 'both blocks requested from both peers')
+  }
+  t.is(reader.replicator.stats.hotswaps, 2)
+  t.alike(await gets, [b4a.from('b'), b4a.from('c')])
+})
+
+test('explicit get upgrades an inflight range block so it is hotswapped', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const range = reader.download({ start: 1, end: 2 })
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 1, 100)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  t.is(reader.replicator.stats.wireRequest.tx, tx + 1, 'range block is not hotswapped eagerly')
+  t.is(reader.replicator.stats.hotswaps, 0)
+
+  const get = reader.get(1)
+  await until(() => reader.replicator.stats.wireRequest.tx === tx + 2, 100)
+
+  for (const peer of reader.replicator.peers) {
+    t.is(peer.inflight, 1, 'requested from both peers')
+  }
+  t.is(reader.replicator.stats.hotswaps, 1)
+  t.alike(await get, b4a.from('b'))
+  await range.done()
+})
+
+test('eager hotswap skips a peer that is not uploading', async (t) => {
+  const { reader } = await createHotswapReader(t)
+
+  // simulate a remote that signalled uploads are off, ie it will never answer a request
+  const [idle, uploader] = reader.replicator.peers
+  idle.remoteUploading = false
+
+  const tx = reader.replicator.stats.wireRequest.tx
+  const get = reader.get(1)
+  await until(() => uploader.inflight === 1, 100)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  t.is(idle.remoteUploading, false, 'sanity check: peer is still flagged as not uploading')
+  t.is(idle.inflight, 0, 'no request sent to the non uploading peer')
+  t.is(reader.replicator.stats.hotswaps, 0, 'eager slot not spent on a peer that will not upload')
+  t.is(reader.replicator.stats.wireRequest.tx, tx + 1, 'only requested once')
+  t.alike(await get, b4a.from('b'))
 })
 
 test('multiple peers with the same remotePublicKey', async (t) => {
@@ -2867,8 +3148,6 @@ test('delayed updateAll clears timer after reorg skip', async function (t) {
 
 test('small wants - range request stall', async function (t) {
   t.plan(3)
-  Hypercore.enable(Hypercore.SMALL_WANTS)
-  t.teardown(() => Hypercore.enable(0))
 
   const core = await create(t)
   const blockLength = 20_000
@@ -3414,5 +3693,134 @@ async function waitForRequestBlock(core) {
     await new Promise((resolve) => setImmediate(resolve))
   }
 }
+
+async function waitForBackoffs(peer, backoffs) {
+  while (peer.stats.backoffs < backoffs) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+async function createHotswapReader(t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c', 'd'])
+
+  const b = await create(t, a.key)
+  const c = await create(t, a.key)
+  replicate(a, b, t)
+  replicate(a, c, t)
+  await b.download({ start: 0, end: 3 }).done()
+  await c.download({ start: 1, end: 4 }).done()
+
+  const reader = await create(t, a.key)
+  replicateDebugStream(b, reader, t, { latency: 150 })
+  replicateDebugStream(c, reader, t, { latency: 150 })
+
+  await reader.get(0)
+  await reader.get(3)
+  await until(() => reader.replicator.peers.every((p) => p._remoteHasBlock(1)))
+
+  return { reader, b, c }
+}
+
+async function until(fn, ms = 5000) {
+  const end = Date.now() + ms
+  while (!fn() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10))
+  return !!fn()
+}
+
+test('a timed out get does not swallow the next block request', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'])
+
+  const b = await create(t, a.key)
+  replicate(a, b, t)
+  await b.update({ wait: true })
+
+  // leaves a stale entry in the block queue
+  await b.get(12, { timeout: 300 }).catch(() => {})
+
+  const block = await b.get(7, { timeout: 3000 }).catch((err) => err.code)
+  t.alike(block, b4a.from('h'))
+})
+
+test('stream that closes while the core opens is not attached', async function (t) {
+  const db = await createStorage(t)
+  t.teardown(() => db.close())
+
+  const core = new Hypercore(db)
+
+  const stream = core.replicate(true, { keepAlive: false })
+  const noise = stream.noiseStream
+
+  noise.destroy()
+  await once(noise, 'close')
+
+  await core.ready()
+
+  t.absent(core.core.replicator.attached(noise.userData), 'closed stream is not attached')
+
+  await core.close()
+})
+
+test('block resolved while processing is not leaked in other peers wants', async function (t) {
+  const writer = await create(t)
+  await writer.append(b4a.from('a'))
+
+  const reader = await create(t, writer.key)
+  const empty = await create(t, writer.key) // peer without the block -> reader wants it there
+
+  replicate(reader, empty, t)
+  await eventFlush()
+
+  // While the block data is still being processed, the core grows. The resulting
+  // upgrade resolves the block locally (it is already in the bitfield).
+  let verified = null
+  const done = new Promise((resolve) => {
+    verified = resolve
+  })
+
+  // Monkey patch so we simulate a slow verify,
+  // which used to trigger a race condition, causing a leak)
+  const verify = reader.core.verify.bind(reader.core)
+  reader.core.verify = async function (data, peer) {
+    const res = await verify(data, peer)
+    if (data.block && data.block.index === 0) {
+      const appended = new Promise((resolve) => reader.once('append', resolve))
+      await writer.append(b4a.from('b'))
+      await appended
+      // wait for the local resolution to complete while still "processing"
+      while (reader.replicator._blocks.get(0) !== null) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      verified()
+    }
+    return res
+  }
+
+  const streams = replicate(reader, writer, t)
+
+  t.alike(await reader.get(0), b4a.from('a'))
+  await done
+
+  // disconnect the writer, its Peer should now be collectable
+  await unreplicate(streams)
+
+  const handles = []
+  for (const peer of reader.replicator.peers) {
+    for (const w of peer.wants.wants.values()) {
+      for (const handle of w.handles) handles.push(handle)
+    }
+  }
+
+  const retained = []
+  for (const handle of handles) {
+    for (const req of handle.inflight || []) {
+      if (!reader.replicator.peers.includes(req.peer)) retained.push(req.peer)
+    }
+  }
+
+  t.is(handles.length, 0, 'no BlockRequest left in remaining peers LocalWants')
+  t.is(retained.length, 0, 'no disconnected peer retained via a stale BlockRequest')
+})
 
 function noop() {}

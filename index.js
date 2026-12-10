@@ -13,7 +13,6 @@ const flat = require('flat-tree')
 const assert = require('nanoassert')
 
 const { SMALL_WANTS } = require('./lib/feature-flags')
-const { UPDATE_COMPAT } = require('./lib/wants')
 const MarkBitfield = require('./lib/mark-bitfield')
 
 const inspect = require('./lib/inspect')
@@ -88,6 +87,7 @@ class Hypercore extends EventEmitter {
     this.preload = null
     this.closing = null
     this.opening = null
+    this.orphaned = false
 
     this._readonly = opts.writable === false
     this._preappend = preappend.bind(this)
@@ -122,8 +122,7 @@ class Hypercore extends EventEmitter {
   static SMALL_WANTS = SMALL_WANTS
 
   static enable(flag) {
-    const enableCompat = (flag & SMALL_WANTS) === 0
-    UPDATE_COMPAT(enableCompat)
+    // noop, small wants now default and future flags go here
   }
 
   static setRecoveryPeers(peers) {
@@ -243,6 +242,10 @@ class Hypercore extends EventEmitter {
     }
     if (opts.checkout !== undefined && !opts.name && !opts.atom) {
       throw ASSERTION('Checkouts are only supported on atoms or named sessions', this.discoveryKey)
+    }
+    if (this.weak === true && opts.weak !== undefined && !opts.weak) {
+      // a weak session does not keep the core open, so it cannot hand out one that does
+      throw ASSERTION('Cannot make a strong session on a weak session', this.discoveryKey)
     }
 
     const wait = opts.wait === false ? false : this.wait
@@ -551,15 +554,16 @@ class Hypercore extends EventEmitter {
     this.state.removeSession(this)
     this._removeSession()
 
-    this.readable = false
-    this.writable = false
-    this.opened = false
-
     const gc = []
     for (const ext of this.extensions.values()) {
       if (ext.session === this) gc.push(ext)
     }
     for (const ext of gc) ext.destroy()
+
+    this.readable = false
+    this.writable = false
+    // needs to be below extension gc as `.peers` gates on `.opened`
+    this.opened = false
 
     this.core.replicator.findingPeers -= this._findingPeers
     this.core.replicator.clearRequests(this.activeRequests, error)
@@ -676,6 +680,11 @@ class Hypercore extends EventEmitter {
     return Math.min(this.core.state.length, this.core.header.hints.contiguousLength)
   }
 
+  get tailContiguousLength() {
+    if (this.opened === false) return 0
+    return this.core.tailContiguousLength
+  }
+
   get contiguousByteLength() {
     return 0
   }
@@ -709,9 +718,9 @@ class Hypercore extends EventEmitter {
     return this.opening
   }
 
-  async recover() {
+  async recover(opts) {
     if (this.opened === false) await this.opening
-    return this.state.waitForRecovery()
+    return this.state.waitForRecovery(this, false, opts)
   }
 
   async setUserData(key, value) {
@@ -734,7 +743,7 @@ class Hypercore extends EventEmitter {
 
     if (this.weak === false) {
       this.core.activeSessions--
-      core.activeSessions++
+      if (core.activeSessions++ === 0) core.orphaned = false
     }
 
     if (this._monitorIndex >= 0) {
@@ -880,6 +889,24 @@ class Hypercore extends EventEmitter {
     return count === end - start
   }
 
+  async count(start, end) {
+    if (this.opened === false) await this.opening
+    if (!isValidIndex(start) || !isValidIndex(end)) {
+      throw ASSERTION('count range is invalid', this.discoveryKey)
+    }
+
+    if (this.state.isDefault()) return this.core.bitfield.countSet(start, end - start)
+
+    let count = 0
+
+    const stream = this.state.storage.createBlockStream({ gte: start, lt: end })
+    for await (const block of stream) {
+      if (block !== null) count++
+    }
+
+    return count
+  }
+
   async get(index, opts) {
     if (this.opened === false) await this.opening
     if (!isValidIndex(index)) throw ASSERTION('block index is invalid', this.discoveryKey)
@@ -937,12 +964,12 @@ class Hypercore extends EventEmitter {
   }
 
   async purge() {
-    await this._closeAllSessions(null)
+    if (this.opened === false) await this.opening
     await this.core.purge()
   }
 
   async _get(index, opts) {
-    const block = await readBlock(this.state.storage.read(), index)
+    const block = await this.state.readBlock(index)
 
     if (block !== null) return block
 
@@ -953,7 +980,7 @@ class Hypercore extends EventEmitter {
     // snapshot should check if core has block
     if (this._snapshot !== null) {
       checkSnapshot(this, index)
-      const coreBlock = await readBlock(this.core.state.storage.read(), index)
+      const coreBlock = await this.core.state.readBlock(index)
 
       checkSnapshot(this, index)
       if (coreBlock !== null) return coreBlock
@@ -962,7 +989,7 @@ class Hypercore extends EventEmitter {
     // lets check the bitfield to see if we got it during the above async calls
     // this is the last resort before replication, so always safe.
     if (this.core.bitfield.get(index)) {
-      const coreBlock = await readBlock(this.state.storage.read(), index)
+      const coreBlock = await this.state.readBlock(index)
       // TODO: this should not be needed, only needed atm in case we are doing a moveTo during this (we should fix)
       if (coreBlock !== null) return coreBlock
     }
@@ -1381,12 +1408,6 @@ function checkSnapshot(snapshot, index) {
       snapshot.discoveryKey
     )
   }
-}
-
-function readBlock(rx, index) {
-  const promise = rx.getBlock(index)
-  rx.tryFlush()
-  return promise
 }
 
 function initOnce(session, storage, key, opts) {

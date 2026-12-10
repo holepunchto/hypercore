@@ -4,7 +4,7 @@ const HypercoreStorage = require('hypercore-storage')
 const crypto = require('hypercore-crypto')
 
 const Hypercore = require('../')
-const { create, createStorage, eventFlush } = require('./helpers')
+const { create, createStorage, replicate, eventFlush } = require('./helpers')
 
 test('basic', async function (t) {
   const core = await create(t)
@@ -452,6 +452,74 @@ test('has range', async function (t) {
   await core.close()
 })
 
+test('count', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b', 'c', 'd', 'e', 'f'])
+
+  t.is(await core.count(0, 6), 6)
+
+  await core.clear(2, 4)
+  t.comment('2 to 3 cleared')
+
+  t.is(await core.count(0, 6), 4)
+  t.is(await core.count(0, 2), 2)
+  t.is(await core.count(2, 4), 0)
+
+  await core.close()
+})
+
+test('count past length', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b', 'c'])
+
+  t.is(await core.count(0, 10), 3)
+  t.is(await core.count(5, 10), 0)
+
+  await core.close()
+})
+
+test('count invalid range', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b', 'c'])
+
+  await t.exception(core.count(-1, 2), /count range is invalid/)
+  t.is(await core.count(1, 1), 0)
+
+  await core.close()
+})
+
+test('count sparse replica', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c', 'd', 'e', 'f'])
+
+  const b = await create(t, a.key)
+  replicate(a, b, t)
+
+  await b.download({ start: 1, end: 4 }).done()
+
+  t.is(await b.count(0, 6), 3)
+  t.is(await b.count(1, 4), 3)
+  t.is(await b.count(4, 6), 0)
+
+  await a.close()
+  await b.close()
+})
+
+test('count named session', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b', 'c', 'd'])
+
+  const named = core.session({ name: 'named' })
+  await named.ready()
+  await named.append(['e', 'f'])
+
+  t.is(await named.count(0, 6), 6)
+  t.is(await core.count(0, 6), 4)
+
+  await named.close()
+  await core.close()
+})
+
 test.skip('storage info', async function (t) {
   const core = await create(t)
   await core.append(['a', 'b', 'c', 'd', 'e', 'f'])
@@ -801,6 +869,37 @@ test('contiguousLength gets updated after an append (also on disk)', async funct
   }
 })
 
+test('tail contiguous length follows holes cleared from the end', async function (t) {
+  const core = await create(t)
+
+  t.is(core.tailContiguousLength, 0, 'empty core has no tail blocks')
+
+  await core.append(['a', 'b', 'c', 'd', 'e'])
+  t.is(core.tailContiguousLength, 5, 'every appended block is present')
+
+  await core.clear(0, 2)
+  t.is(core.length, 5, 'clearing a prefix keeps the logical length')
+  t.is(core.contiguousLength, 0, 'forward contiguous length begins at the first hole')
+  t.is(
+    core.tailContiguousLength,
+    3,
+    'tail counts present blocks from the end, not the last hole index'
+  )
+
+  await core.clear(3)
+  t.is(core.tailContiguousLength, 1, 'a hole at 3 leaves only the last block contiguous')
+
+  await core.clear(4)
+  t.is(
+    core.tailContiguousLength,
+    0,
+    'a missing last block gives zero even when an earlier block is present'
+  )
+
+  await core.append(['f'])
+  t.is(core.tailContiguousLength, 1, 'a new block after a tail hole restarts the run')
+})
+
 test('append alignment to bitfield boundary', async function (t) {
   const tmpDir = await t.tmp()
 
@@ -823,6 +922,7 @@ test('append alignment to bitfield boundary', async function (t) {
     t.alike(getBitfields(core, 0, 32769), expectedBitfields)
     t.is(core.contiguousLength, 32768)
     t.is(core.core.header.hints.contiguousLength, 32768)
+    t.is(core.tailContiguousLength, 32768, 'the tail run fills the first bitfield page exactly')
 
     await core.close()
   }
@@ -835,6 +935,11 @@ test('append alignment to bitfield boundary', async function (t) {
     t.alike(getBitfields(core, 0, 32769), expectedBitfields)
     t.is(core.contiguousLength, 32768)
     t.is(core.core.header.hints.contiguousLength, 32768)
+    t.is(
+      core.tailContiguousLength,
+      32768,
+      'the tail recalculates to the first bitfield page boundary on reopen'
+    )
 
     await core.close()
   }
@@ -919,4 +1024,367 @@ async function getContiguousLengthInStorage(hypercore) {
   const storageRx = hypercore.core.storage.read()
   const [res] = await Promise.all([storageRx.getHints(), storageRx.tryFlush()])
   return res === null ? null : res.contiguousLength
+}
+
+test('apply full proofs per block, no replication', async function (t) {
+  const a = await create(t)
+  const b = await create(t, a.key)
+
+  for (let i = 0; i < 20; i++) {
+    await a.append('block-' + i)
+
+    const proof = await a.proof({
+      block: { index: i, nodes: 0, value: true },
+      upgrade: { start: 0, length: i + 1 }
+    })
+    proof.manifest = a.manifest
+
+    t.ok(await b.applyProof(proof), 'applied proof for block ' + i)
+    t.is(b.length, i + 1)
+  }
+
+  t.is(b.length, a.length)
+  t.alike(await b.treeHash(), await a.treeHash())
+  t.is(b.contiguousLength, 20)
+
+  for (let i = 0; i < 20; i++) {
+    t.ok(await b.has(i), 'has block ' + i)
+    t.alike(await b.get(i, { wait: false }), b4a.from('block-' + i))
+  }
+})
+
+test('apply full proofs per block in reverse order, no replication', async function (t) {
+  const a = await create(t)
+  const b = await create(t, a.key)
+
+  const proofs = []
+
+  for (let i = 0; i < 20; i++) {
+    await a.append('block-' + i)
+
+    const proof = await a.proof({
+      block: { index: i, nodes: 0, value: true },
+      upgrade: { start: 0, length: i + 1 }
+    })
+    proof.manifest = a.manifest
+    proofs.push(proof)
+  }
+
+  for (let i = 19; i >= 0; i--) {
+    t.ok(await b.applyProof(proofs[i]), 'applied proof for block ' + i)
+    t.is(b.length, 20)
+  }
+
+  t.alike(await b.treeHash(), await a.treeHash())
+  t.is(b.contiguousLength, 20)
+
+  for (let i = 0; i < 20; i++) {
+    t.ok(await b.has(i), 'has block ' + i)
+    t.alike(await b.get(i, { wait: false }), b4a.from('block-' + i))
+  }
+})
+
+test('stateless batch proofs apply in any order', async function (t) {
+  const a = await create(t)
+  for (let i = 0; i < 18; i++) await a.append('block-' + i)
+
+  const base = await a.proof({ upgrade: { start: 0, length: 18 } })
+  base.manifest = a.manifest
+
+  await a.append(['block-18', 'block-19', 'block-20', 'block-21'])
+
+  const proofs = []
+  for (let i = 18; i < 22; i++) {
+    const proof = await a.proof({
+      block: { index: i, nodes: 0, value: true },
+      upgrade: { start: 0, length: 18 }
+    })
+    proof.manifest = a.manifest
+    proofs.push(proof)
+  }
+
+  for (const order of permutations([0, 1, 2, 3])) {
+    const b = await create(t, a.key)
+    await b.applyProof(base)
+    t.is(b.length, 18)
+
+    for (const i of order) {
+      t.ok(await b.applyProof(proofs[i]), 'applied ' + (18 + i) + ' in ' + order)
+    }
+
+    t.is(b.length, 22)
+    for (let i = 18; i < 22; i++) t.alike(await b.get(i, { wait: false }), b4a.from('block-' + i))
+    await b.close()
+  }
+
+  for (let n = 0; n < 2; n++) {
+    const empty = await create(t, a.key)
+    t.ok(await empty.applyProof(proofs[2]), 'same proof applied to empty receiver ' + n)
+    t.is(empty.length, 22)
+    t.alike(await empty.get(20, { wait: false }), b4a.from('block-20'))
+  }
+})
+
+test('zero length upgrade is rejected', async function (t) {
+  const a = await create(t)
+  const b = await create(t, a.key)
+
+  const proof = {
+    fork: 0,
+    block: null,
+    hash: null,
+    seek: null,
+    upgrade: { start: 0, length: 0, nodes: [], additionalNodes: [], signature: b4a.alloc(64) },
+    manifest: null
+  }
+
+  await t.exception(b.applyProof(proof), /INVALID_OPERATION/)
+  await t.exception(b.verifyFullyRemote(proof), /INVALID_OPERATION/)
+})
+
+test('proof reports the length it upgrades a receiver to', async function (t) {
+  // the replicator records coreLength as the peer's pushedLength
+  for (const [blocks, upgrade] of [
+    [22, 18],
+    [20, 16]
+  ]) {
+    const a = await create(t)
+    for (let i = 0; i < blocks; i++) await a.append('block-' + i)
+
+    for (let i = upgrade; i < blocks; i++) {
+      const proof = await a.proof({
+        block: { index: i, nodes: 0, value: true },
+        upgrade: { start: 0, length: upgrade }
+      })
+      proof.manifest = a.manifest
+
+      const b = await create(t, a.key)
+      t.ok(await b.applyProof(proof), 'applied proof for block ' + i + ' of ' + blocks)
+
+      t.is(
+        proof.coreLength,
+        b.length,
+        'coreLength matches the length the proof upgraded to (block ' + i + ' of ' + blocks + ')'
+      )
+
+      await b.close()
+    }
+
+    await a.close()
+  }
+})
+
+test('a proof that refit cannot bridge is rejected, not treated as invalid', async function (t) {
+  const a = await create(t)
+
+  // a base proof per length, captured while a is at that length so it conveys
+  // exactly that many blocks
+  const bases = [null]
+  for (let i = 0; i < 12; i++) {
+    await a.append('block-' + i)
+    const base = await a.proof({ upgrade: { start: 0, length: i + 1 } })
+    base.manifest = a.manifest
+    bases.push(base)
+  }
+
+  // a proof for block 1 as a peer at length 1 would request it. it deliberately
+  // omits everything below length 1, so once our length moves on there is
+  // nothing left for refit() to rebuild it from
+  const proof = await a.proof({
+    block: { index: 1, nodes: 0, value: true },
+    upgrade: { start: 1, length: 11 }
+  })
+  proof.manifest = a.manifest
+
+  // the length grew from 1 to 2 while the proof was in flight
+  const b = await create(t, a.key)
+  await b.applyProof(bases[2])
+  t.is(b.length, 2)
+
+  t.is(await b.applyProof(proof), false, 'proof did not apply')
+  t.is(b.length, 2, 'length is untouched')
+  t.absent(await b.has(1), 'block was not stored')
+})
+
+test('refit declines unbridgeable proofs but still rejects malformed ones', async function (t) {
+  const a = await create(t)
+
+  const bases = [null]
+  for (let i = 0; i < 12; i++) {
+    await a.append('block-' + i)
+    const base = await a.proof({ upgrade: { start: 0, length: i + 1 } })
+    base.manifest = a.manifest
+    bases.push(base)
+  }
+
+  // a proof for block 4 as a peer at length 1 would request it. the nodes it
+  // carries can be refit from length 4, but not from length 3
+  async function proof() {
+    const p = await a.proof({
+      block: { index: 4, nodes: 0, value: true },
+      upgrade: { start: 1, length: 11 }
+    })
+    p.manifest = a.manifest
+    return p
+  }
+
+  async function receiver(length) {
+    const b = await create(t, a.key)
+    await b.applyProof(bases[length])
+    t.is(b.length, length, 'receiver is at ' + length)
+    return b
+  }
+
+  // valid, but it raced us past a length its nodes can bridge. declined, not punished
+  {
+    const b = await receiver(3)
+    t.is(await b.applyProof(await proof()), false, 'unbridgeable proof declined')
+    t.is(b.length, 3, 'length is untouched')
+    await b.close()
+  }
+
+  // unbridgeable too, but the node list does not line up.
+  {
+    const b = await receiver(3)
+    const p = await proof()
+    p.block.nodes[0] = { ...p.block.nodes[0], index: p.block.nodes[0].index + 2 }
+
+    await t.exception(b.applyProof(p), /INVALID_OPERATION/, 'malformed proof throws')
+    t.is(b.length, 3, 'length is untouched')
+    await b.close()
+  }
+
+  // from a length it can bridge, the same proof applies
+  {
+    const b = await receiver(4)
+    t.is(await b.applyProof(await proof()), true, 'bridgeable proof applied')
+    t.is(b.length, 12, 'upgraded to the senders length')
+    t.alike(await b.get(4, { wait: false }), b4a.from('block-4'))
+    await b.close()
+  }
+
+  // ... and refit cannot launder a corrupted node into a valid tree
+  {
+    const b = await receiver(4)
+    const p = await proof()
+    const node = p.block.nodes[0]
+    p.block.nodes[0] = { index: node.index, size: node.size, hash: b4a.alloc(32) }
+
+    await t.exception(b.applyProof(p), /INVALID_SIGNATURE/, 'corrupted proof throws')
+    t.is(b.length, 4, 'length is untouched')
+    await b.close()
+  }
+})
+
+test('refit rejects a proof with more nodes than any tree has', async function (t) {
+  const a = await create(t)
+  for (let i = 0; i < 4; i++) await a.append('block-' + i)
+
+  const b = await create(t, a.key)
+
+  const proof = await a.proof({ upgrade: { start: 1, length: 3 } })
+  proof.manifest = a.manifest
+  while (proof.upgrade.additionalNodes.length <= 2 * 64) {
+    proof.upgrade.additionalNodes.push(proof.upgrade.nodes[0])
+  }
+
+  await t.exception(b.applyProof(proof), /INVALID_OPERATION/)
+})
+
+test('a fork landing while a proof refits does not rewind the fork', async function (t) {
+  const a = await create(t)
+  for (let i = 0; i < 8; i++) await a.append('block-' + i)
+
+  // captured while a is at length 8, so it conveys exactly 8 blocks
+  const base = await a.proof({ upgrade: { start: 0, length: 8 } })
+  base.manifest = a.manifest
+
+  for (let i = 8; i < 12; i++) await a.append('block-' + i)
+
+  // a fork 0 proof that needs a refit at length 8. block 2 sits inside the length 8
+  // tree, so the refit has to read from storage and yields while it does
+  const stale = await a.proof({
+    block: { index: 2, nodes: 0, value: true },
+    upgrade: { start: 0, length: 12 }
+  })
+  stale.manifest = a.manifest
+
+  // a signature for (hash at 8, length 8, fork 1). same key and same blocks, truncated
+  // to the length it is already at, so the fork moves but the tree does not
+  const a2 = await create(t, { keyPair: a.keyPair })
+  for (let i = 0; i < 8; i++) await a2.append('block-' + i)
+  await a2.truncate(8, { fork: 1 })
+
+  const b = await create(t, a.key)
+  await b.applyProof(base)
+  t.is(b.fork, 0)
+  t.is(b.length, 8)
+
+  // the fork commits while the proof is refitting, so the refit describes a tree we no
+  // longer have. commitable() cannot catch that, it samples the fork afterwards, and the
+  // signature cannot either since the tree is unchanged, so verify has to recheck itself
+  const forking = b.truncate(8, { fork: 1, signature: a2.state.signature })
+  const applying = b.applyProof(stale)
+
+  await forking
+
+  t.is(await applying, false, 'stale proof did not apply')
+  t.is(b.fork, 1, 'fork was not rewound')
+  t.is(b.length, 8, 'length is untouched')
+  t.absent(await b.has(2), 'block was not stored')
+})
+
+test('refit rejects a block index past what a tree can address', async function (t) {
+  const a = await create(t)
+  const b = await create(t, a.key)
+
+  const proof = {
+    fork: 0,
+    block: { index: 2 ** 52, value: b4a.from('x'), nodes: [] },
+    hash: null,
+    seek: null,
+    upgrade: { start: 1, length: 1, nodes: [], additionalNodes: [], signature: b4a.alloc(64) },
+    manifest: null
+  }
+
+  await t.exception(b.applyProof(proof), /INVALID_OPERATION/)
+})
+
+test('concurrent gets of a local block share one storage read', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b', 'c'])
+
+  const reads = []
+  for (let i = 0; i < 10; i++) reads.push(core.get(1))
+
+  // get() yields once before it reads, so the reads are in flight after a tick
+  await new Promise((resolve) => setImmediate(resolve))
+  t.is(core.state.reads.size, 1, 'one read in flight for the block')
+
+  const blocks = await Promise.all(reads)
+  for (const b of blocks) t.alike(b, b4a.from('b'))
+
+  t.is(core.state.reads.size, 0, 'nothing in flight once settled')
+})
+
+test('a read of a missing block is not cached beyond its settle', async function (t) {
+  const core = await create(t)
+  await core.append('a')
+
+  const missing = await core.get(5, { wait: false })
+  t.is(missing, null)
+  t.is(core.state.reads.size, 0)
+
+  await core.append(['b', 'c', 'd', 'e', 'f'])
+  t.alike(await core.get(5), b4a.from('f'))
+})
+
+function permutations(items) {
+  if (items.length <= 1) return [items]
+  const result = []
+  for (let i = 0; i < items.length; i++) {
+    const rest = items.slice(0, i).concat(items.slice(i + 1))
+    for (const perm of permutations(rest)) result.push([items[i], ...perm])
+  }
+  return result
 }
