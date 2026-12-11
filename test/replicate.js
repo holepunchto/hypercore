@@ -3823,4 +3823,49 @@ test('block resolved while processing is not leaked in other peers wants', async
   t.is(retained.length, 0, 'no disconnected peer retained via a stale BlockRequest')
 })
 
+test('replica catches up when a peer acks a stale length', async function (t) {
+  const a = await create(t)
+  const b = await create(t, a.key)
+  const c = await create(t, a.key)
+
+  b.download({ start: 0, end: -1 })
+  c.download({ start: 0, end: -1 })
+
+  replicate(a, b, t)
+  const bc = replicate(b, c, t, { teardown: false })
+  const ac = replicate(a, c, t, { teardown: false })
+
+  await a.append(['a', 'b', 'c', 'd'])
+
+  const bSeesC = () => b.replicator.peers.find((p) => p.stream === bc[0].noiseStream)
+
+  t.ok(
+    await until(() => {
+      const peer = bSeesC()
+      return (
+        b.length === 4 &&
+        c.length === 4 &&
+        peer &&
+        peer.remoteLength === 4 &&
+        peer.syncsProcessing === 0
+      )
+    }),
+    'B and C reached the same length'
+  )
+
+  await unreplicate(ac)
+
+  // C learned this length from A. B still acks the length before it.
+  bSeesC().remoteLength = 3
+
+  await a.append(['e', 'f', 'g', 'h'])
+
+  t.ok(await until(() => b.length === 8), 'B follows A')
+
+  t.ok(await until(() => c.length === 8, 2000), 'C catches up through B')
+  t.is(c.length, a.length)
+
+  await unreplicate(bc)
+})
+
 function noop() {}
