@@ -1259,12 +1259,12 @@ class Hypercore extends EventEmitter {
       if (!p) return false
 
       const tx = this.core.storage.write()
-      for (const node of p.proof.upgrade.nodes) {
+      for (const node of p.nodes) {
         tx.putTreeNode(node)
       }
       await tx.flush()
 
-      const succeed = p.proof.upgrade.nodes.length !== 0
+      const succeed = p.nodes.length !== 0
       if (succeed) {
         this.core.replicator.setPushOnly(false)
       }
