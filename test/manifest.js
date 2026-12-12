@@ -19,6 +19,7 @@ class AssertionTreeBatch {
     this._hash = hash
     this._signable = signable
     this.length = 1
+    this.fork = 0
   }
 
   hash() {
