@@ -589,6 +589,61 @@ test('tailContiguousLength - writing the hint does not clobber the other hints',
   t.is(stored.hints.remoteContiguousLength, 0)
 })
 
+test('tailContiguousLength - a read only replica persists the tail on close', async function (t) {
+  const a = await create(t)
+  await a.append(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+
+  const createCore = await createStored(t)
+
+  const b = await createCore(a.key)
+  await b.ready()
+
+  replicate(a, b, t)
+  await b.download({ start: 1, end: 10 }).done()
+
+  // only a read materialises the tail here, and reads cannot flush on their own
+  t.is(b.tailContiguousLength, 9)
+  t.ok(b.core.hintsChanged, 'the scan marked the hint dirty')
+
+  await b.close()
+  t.absent(b.core.hintsChanged, 'close unmarked as dirty')
+
+  const c = await createCore(a.key)
+  await c.ready()
+  t.teardown(() => c.close())
+
+  const stored = await storedHints(c)
+  t.is(stored.hints.tailContiguousLength, 9, 'pending tailContiguousLength was persisted on close')
+
+  const scans = trackScans(c)
+
+  t.is(c.tailContiguousLength, 9)
+  t.alike(scans, [], 'closing flushed the materialised tail, so the reopen does not scan')
+})
+
+test('tailContiguousLength - closing a clean core writes nothing', async function (t) {
+  const createCore = await createStored(t)
+
+  const a = await createCore()
+  await a.ready()
+  await a.append(['0', '1', '2'])
+  t.is(a.tailContiguousLength, 3)
+
+  // the append already flushed, so close has nothing left to do
+  t.is(a.core.hintsChanged, false)
+
+  let writes = 0
+  const storage = a.core.state.storage
+  const write = storage.write.bind(storage)
+  storage.write = function () {
+    writes++
+    return write()
+  }
+
+  await a.close()
+  t.is(writes, 0, 'close does not write when the hints are already clean')
+})
+
 // counts the tail straight off the bitfield, independent of the cached interval
 function bruteForceTail(core) {
   let n = 0
