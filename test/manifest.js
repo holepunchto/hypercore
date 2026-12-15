@@ -1533,40 +1533,40 @@ test('manifest - writable', async function (t) {
 
   const key = Verifier.manifestHash(manifest)
 
-  // correct keyPair
+  t.comment('correct keyPair & manifest')
   const writer = await create(t, { compat: false, manifest, keyPair })
-  t.alike(writer.key, key)
+  t.alike(writer.key, key, 'matching key to manifest')
 
-  t.ok(writer.keyPair)
-  t.ok(writer.writable)
+  t.ok(writer.keyPair, 'keyPair loaded')
+  t.ok(writer.writable, 'writable')
 
   const signature = b4a.alloc(32)
-  await t.execution(writer.append('hello'))
+  await t.execution(writer.append('hello'), 'can append')
 
-  t.is(writer.length, 1)
+  t.is(writer.length, 1, 'length updated')
 
-  // no keyPair
+  t.comment('no keyPair, only manifest')
   const reader = await create(t, { compat: false, manifest })
 
-  t.alike(reader.key, key)
+  t.alike(reader.key, key, 'still matches key')
 
-  t.absent(reader.keyPair)
-  t.absent(reader.writable)
+  t.absent(reader.keyPair, 'no keyPair loaded')
+  t.absent(reader.writable, 'not writable')
 
-  await t.exception(reader.append('hello'))
+  await t.exception(reader.append('hello'), 'append failed')
 
-  t.is(reader.length, 0)
+  t.is(reader.length, 0, 'length didnt update')
 
-  // bad keyPair
+  t.comment('bad keyPair')
   const imposter = await create(t, { compat: false, manifest, keyPair: crypto.keyPair() })
-  t.alike(imposter.key, key)
+  t.alike(imposter.key, key, 'key matches manifest')
 
-  t.ok(imposter.keyPair)
-  t.ok(imposter.writable)
+  t.ok(imposter.keyPair, 'loaded keyPair')
+  t.ok(imposter.writable, 'writable')
 
-  await t.exception(imposter.append('hello'))
+  await t.exception(imposter.append('hello'), 'append failed')
 
-  t.is(imposter.length, 0)
+  t.is(imposter.length, 0, 'length didnt update')
 })
 
 function createMultiManifest(signers, prologue = null) {
