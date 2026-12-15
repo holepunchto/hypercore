@@ -510,8 +510,8 @@ test('tailContiguousLength - a remote upgrade without the head persists no tail'
   t.is(b.tailContiguousLength, 5)
 
   // grow the writer, but only let the replica learn the new length
-  await a.append(['5', '6'])
   const appended = new Promise((resolve) => b.once('append', resolve))
+  await a.append(['5', '6'])
   await appended
   await eventFlush()
 
