@@ -644,6 +644,48 @@ test('tailContiguousLength - closing a clean core writes nothing', async functio
   t.is(writes, 0, 'close does not write when the hints are already clean')
 })
 
+test('tailContiguousLength - a lost flush after a download does not pin the hint low', async function (t) {
+  const a = await create(t)
+  await a.append(['0', '1', '2', '3', '4', '5', '6', '7'])
+
+  const createCore = await createStored(t)
+
+  // download the tail [5, 8) and close cleanly so the hint lands
+  const b = await createCore(a.key)
+  await b.ready()
+  const first = replicate(a, b, t, { teardown: false })
+  await b.download({ start: 5, end: 8 }).done()
+  t.is(b.tailContiguousLength, 3, 'the run is [5, 8)')
+  await unreplicate(first)
+  await b.close()
+
+  // reopen, fill the hole at 4, then lose the deferred flush to a crash
+  const c = await createCore(a.key)
+  await c.ready()
+  t.is((await storedHints(c)).hints.tailContiguousLength, 3, 'the clean close persisted 3')
+
+  const second = replicate(a, c, t, { teardown: false })
+  t.is(c.tailContiguousLength, 3, 'seeded from the stored hint')
+
+  dropDeferredHintFlushes(c)
+  await c.download({ start: 4, end: 5 }).done()
+  t.is(c.tailContiguousLength, 4, 'the run extended to [4, 8) in memory')
+
+  await unreplicate(second)
+  await c.close()
+
+  // the bits for block 4 are durable but the hint still says 3, so seeding has to
+  // extend the stored run backwards rather than trust its length
+  const d = await createCore(a.key)
+  await d.ready()
+  t.teardown(() => d.close())
+
+  t.is((await storedHints(d)).hints.tailContiguousLength, 3, 'the stale hint survived')
+  t.is(d.core.bitfield.get(4), true, 'the block 4 bit survived')
+  t.is(d.tailContiguousLength, 4, 'the reopen corrects the short hint')
+  t.is(d.tailContiguousLength, bruteForceTail(d), 'matches a from scratch count')
+})
+
 // counts the tail straight off the bitfield, independent of the cached interval
 function bruteForceTail(core) {
   let n = 0
