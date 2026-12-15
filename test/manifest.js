@@ -1551,7 +1551,6 @@ test('manifest - writable', async function (t) {
   t.ok(writer.keyPair, 'keyPair loaded')
   t.ok(writer.writable, 'writable')
 
-  const signature = b4a.alloc(32)
   await t.execution(writer.append('hello'), 'can append')
 
   t.is(writer.length, 1, 'length updated')
