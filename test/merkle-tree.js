@@ -318,6 +318,25 @@ test('proof block and seek, with upgrade', async function (t) {
   )
 })
 
+test('proof seek with upgrade, missing root', async function (t) {
+  const { session, storage } = await create(t, 16)
+  const clone = await create(t)
+
+  const b = storage.read()
+  const p = await MerkleTree.proof(session, b, { upgrade: { start: 0, length: 12 } })
+  b.tryFlush()
+  await flushBatch(clone.session, await MerkleTree.verify(clone.session, await p.settle()))
+
+  const rx = clone.storage.read()
+  const q = MerkleTree.proof(clone.session, rx, {
+    seek: { bytes: 18, padding: 0 },
+    upgrade: { start: 0, length: 10 }
+  })
+
+  rx.tryFlush()
+  await t.exception(q, /INVALID_OPERATION/)
+})
+
 test('proof seek with upgrade', async function (t) {
   const { session, storage } = await create(t, 10)
 
@@ -345,6 +364,47 @@ test('proof seek with upgrade', async function (t) {
     proof.upgrade.additionalNodes.map((n) => n.index),
     []
   )
+})
+
+test('proof seek past the upgrade on a sparse tree', async function (t) {
+  const { session, storage } = await create(t, 16)
+  const clone = await create(t)
+
+  const b = storage.read()
+  const p = await MerkleTree.proof(session, b, { upgrade: { start: 0, length: 12 } })
+  b.tryFlush()
+  await flushBatch(clone.session, await MerkleTree.verify(clone.session, await p.settle()))
+
+  const rx = clone.storage.read()
+  const q = await MerkleTree.proof(clone.session, rx, {
+    seek: { bytes: 27, padding: 0 },
+    upgrade: { start: 0, length: 12 }
+  })
+
+  rx.tryFlush()
+  const proof = await q.settle()
+
+  t.is(proof.seek, null)
+  t.alike(
+    proof.upgrade.additionalNodes.map((n) => n.index),
+    [27]
+  )
+})
+
+test('proof hash that spans the upgrade start and seek', async function (t) {
+  const { session, storage } = await create(t, 8)
+
+  // hash 3 covers blocks 0 to 3, so it is not below the upgrade
+  const b = storage.read()
+  await t.exception(
+    MerkleTree.proof(session, b, {
+      hash: { index: 3, nodes: 0 },
+      seek: { bytes: 7, padding: 0 },
+      upgrade: { start: 3, length: 1 }
+    }),
+    /INVALID_OPERATION/
+  )
+  b.destroy()
 })
 
 test('verify proof #1', async function (t) {

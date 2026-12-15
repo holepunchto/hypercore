@@ -13,7 +13,6 @@ const flat = require('flat-tree')
 const assert = require('nanoassert')
 
 const { SMALL_WANTS } = require('./lib/feature-flags')
-const { UPDATE_COMPAT } = require('./lib/wants')
 const MarkBitfield = require('./lib/mark-bitfield')
 
 const inspect = require('./lib/inspect')
@@ -23,7 +22,8 @@ const Download = require('./lib/download')
 const DefaultEncryption = require('./lib/default-encryption')
 const caps = require('./lib/caps')
 const Replicator = require('./lib/replicator')
-const { manifestHash, createManifest } = require('./lib/verifier')
+const Verifier = require('./lib/verifier')
+const { manifestHash, createManifest, encodeManifest } = Verifier
 const { ReadStream, WriteStream, ByteStream } = require('./lib/streams')
 const { MerkleTree } = require('./lib/merkle-tree')
 const { proof, verify } = require('./lib/fully-remote-proof')
@@ -34,7 +34,9 @@ const {
   SESSION_MOVED,
   SESSION_NOT_WRITABLE,
   SNAPSHOT_NOT_AVAILABLE,
-  DECODING_ERROR
+  DECODING_ERROR,
+  REQUEST_CANCELLED,
+  INVALID_CHECKSUM
 } = require('hypercore-errors')
 
 // Hypercore actually does not have any notion of max/min block sizes
@@ -85,6 +87,7 @@ class Hypercore extends EventEmitter {
     this.preload = null
     this.closing = null
     this.opening = null
+    this.orphaned = false
 
     this._readonly = opts.writable === false
     this._preappend = preappend.bind(this)
@@ -119,8 +122,7 @@ class Hypercore extends EventEmitter {
   static SMALL_WANTS = SMALL_WANTS
 
   static enable(flag) {
-    const enableCompat = (flag & SMALL_WANTS) === 0
-    UPDATE_COMPAT(enableCompat)
+    // noop, small wants now default and future flags go here
   }
 
   static setRecoveryPeers(peers) {
@@ -129,9 +131,27 @@ class Hypercore extends EventEmitter {
 
   static key(manifest, { compat, version, namespace } = {}) {
     if (b4a.isBuffer(manifest)) {
-      manifest = { version, signers: [{ publicKey: manifest, namespace }] }
+      manifest =
+        manifest.byteLength === 32
+          ? { version, signers: [{ publicKey: manifest, namespace }] }
+          : this.parseManifest(manifest)
     }
     return compat ? manifest.signers[0].publicKey : manifestHash(createManifest(manifest))
+  }
+
+  static parseManifest(manifest, key) {
+    const parsed = createManifest(manifest)
+    if (parsed === null) return null
+
+    if (parsed.quorum > parsed.signers.length) {
+      throw BAD_ARGUMENT('Quorum should not be higher than the number of signers')
+    }
+
+    if (key && !Verifier.isValidManifest(key, parsed)) {
+      throw INVALID_CHECKSUM('Manifest does not hash to provided key')
+    }
+
+    return parsed
   }
 
   static discoveryKey(key) {
@@ -192,7 +212,13 @@ class Hypercore extends EventEmitter {
   }
 
   static clearRequests(session, err) {
-    return Replicator.clearRequests(session, err)
+    Replicator.clearRequests(session, err)
+  }
+
+  static destroyRequests(session, err) {
+    if (isRequestsDestroyed(session)) return
+    Replicator.clearRequests(session, err)
+    session.push(null) // mark as dead
   }
 
   static async treeHashFromStorage(session, length = session.length) {
@@ -216,6 +242,10 @@ class Hypercore extends EventEmitter {
     }
     if (opts.checkout !== undefined && !opts.name && !opts.atom) {
       throw ASSERTION('Checkouts are only supported on atoms or named sessions', this.discoveryKey)
+    }
+    if (this.weak === true && opts.weak !== undefined && !opts.weak) {
+      // a weak session does not keep the core open, so it cannot hand out one that does
+      throw ASSERTION('Cannot make a strong session on a weak session', this.discoveryKey)
     }
 
     const wait = opts.wait === false ? false : this.wait
@@ -264,6 +294,11 @@ class Hypercore extends EventEmitter {
     this.encryption = encryption
   }
 
+  async setGroup(topic) {
+    if (!this.opened) await this.opening
+    return this.core.setGroup(topic)
+  }
+
   setKeyPair(keyPair) {
     this.keyPair = keyPair
   }
@@ -274,6 +309,19 @@ class Hypercore extends EventEmitter {
     this._active = active
     if (!this.opened) return
     this.core.replicator.updateActivity(this._active ? 1 : -1)
+  }
+
+  async setAlwaysLatestBlock(bool) {
+    if (!this.opened) await this.opening
+
+    const enabled = !!bool
+    if (enabled === this.core.replicator._alwaysLatestBlockEnabled) return
+    this.core.replicator._alwaysLatestBlockEnabled = enabled
+    this.core.replicator._alwaysLatestBlock += enabled
+      ? 1
+      : this.core.replicator._alwaysLatestBlock === 0
+        ? 0
+        : -1
   }
 
   async _open(storage, key, opts) {
@@ -343,6 +391,10 @@ class Hypercore extends EventEmitter {
 
   async _openSession(opts) {
     if (this.core.opened === false) await this.core.ready()
+
+    if (opts.group && !this.core.header.group) {
+      await this.core.setGroup(opts.group)
+    }
 
     if (this.keyPair === null) this.keyPair = opts.keyPair || this.core.header.keyPair
 
@@ -441,7 +493,7 @@ class Hypercore extends EventEmitter {
     }
 
     if (opts.manifest && !this.core.header.manifest) {
-      await this.core.setManifest(createManifest(opts.manifest))
+      await this.core.setManifest(opts.manifest)
     }
 
     this.core.replicator.updateActivity(this._active ? 1 : 0)
@@ -502,15 +554,16 @@ class Hypercore extends EventEmitter {
     this.state.removeSession(this)
     this._removeSession()
 
-    this.readable = false
-    this.writable = false
-    this.opened = false
-
     const gc = []
     for (const ext of this.extensions.values()) {
       if (ext.session === this) gc.push(ext)
     }
     for (const ext of gc) ext.destroy()
+
+    this.readable = false
+    this.writable = false
+    // needs to be below extension gc as `.peers` gates on `.opened`
+    this.opened = false
 
     this.core.replicator.findingPeers -= this._findingPeers
     this.core.replicator.clearRequests(this.activeRequests, error)
@@ -594,6 +647,11 @@ class Hypercore extends EventEmitter {
     return this.core === null ? null : this.core.manifest
   }
 
+  getManifest({ raw = false } = {}) {
+    if (this.manifest === null) return null
+    return raw ? encodeManifest(this.manifest) : this.manifest
+  }
+
   get length() {
     if (this._snapshot) return this._snapshot.length
     return this.opened === false ? 0 : this.state.length
@@ -620,6 +678,11 @@ class Hypercore extends EventEmitter {
   get contiguousLength() {
     if (this.opened === false) return 0
     return Math.min(this.core.state.length, this.core.header.hints.contiguousLength)
+  }
+
+  get tailContiguousLength() {
+    if (this.opened === false) return 0
+    return this.core.tailContiguousLength
   }
 
   get contiguousByteLength() {
@@ -655,9 +718,9 @@ class Hypercore extends EventEmitter {
     return this.opening
   }
 
-  async recover() {
+  async recover(opts) {
     if (this.opened === false) await this.opening
-    return this.state.waitForRecovery()
+    return this.state.waitForRecovery(this, false, opts)
   }
 
   async setUserData(key, value) {
@@ -680,7 +743,7 @@ class Hypercore extends EventEmitter {
 
     if (this.weak === false) {
       this.core.activeSessions--
-      core.activeSessions++
+      if (core.activeSessions++ === 0) core.orphaned = false
     }
 
     if (this._monitorIndex >= 0) {
@@ -708,7 +771,7 @@ class Hypercore extends EventEmitter {
       once = false
       this._findingPeers--
       if (this.core !== null && --this.core.replicator.findingPeers === 0) {
-        this.core.replicator.updateAll()
+        this.core.replicator.queueUpdateAll()
       }
     }
   }
@@ -736,6 +799,8 @@ class Hypercore extends EventEmitter {
 
     if (!upgraded && remoteWait) {
       const activeRequests = (opts && opts.activeRequests) || this.activeRequests
+      if (isRequestsDestroyed(activeRequests)) throw REQUEST_CANCELLED()
+
       const req = this.core.replicator.addUpgrade(activeRequests)
 
       try {
@@ -755,6 +820,7 @@ class Hypercore extends EventEmitter {
     if (!isValidIndex(bytes)) throw ASSERTION('seek is invalid', this.discoveryKey)
 
     const activeRequests = (opts && opts.activeRequests) || this.activeRequests
+    if (isRequestsDestroyed(activeRequests)) throw REQUEST_CANCELLED()
 
     if (this.encryption && !this.core.manifest) {
       const req = this.replicator.addUpgrade(activeRequests)
@@ -777,6 +843,7 @@ class Hypercore extends EventEmitter {
 
     if (!this._shouldWait(opts, this.wait)) return null
 
+    if (isRequestsDestroyed(activeRequests)) throw REQUEST_CANCELLED()
     const req = this.core.replicator.addSeek(activeRequests, s)
 
     const timeout = opts && opts.timeout !== undefined ? opts.timeout : this.timeout
@@ -820,6 +887,24 @@ class Hypercore extends EventEmitter {
     }
 
     return count === end - start
+  }
+
+  async count(start, end) {
+    if (this.opened === false) await this.opening
+    if (!isValidIndex(start) || !isValidIndex(end)) {
+      throw ASSERTION('count range is invalid', this.discoveryKey)
+    }
+
+    if (this.state.isDefault()) return this.core.bitfield.countSet(start, end - start)
+
+    let count = 0
+
+    const stream = this.state.storage.createBlockStream({ gte: start, lt: end })
+    for await (const block of stream) {
+      if (block !== null) count++
+    }
+
+    return count
   }
 
   async get(index, opts) {
@@ -879,12 +964,12 @@ class Hypercore extends EventEmitter {
   }
 
   async purge() {
-    await this._closeAllSessions(null)
+    if (this.opened === false) await this.opening
     await this.core.purge()
   }
 
   async _get(index, opts) {
-    const block = await readBlock(this.state.storage.read(), index)
+    const block = await this.state.readBlock(index)
 
     if (block !== null) return block
 
@@ -895,7 +980,7 @@ class Hypercore extends EventEmitter {
     // snapshot should check if core has block
     if (this._snapshot !== null) {
       checkSnapshot(this, index)
-      const coreBlock = await readBlock(this.core.state.storage.read(), index)
+      const coreBlock = await this.core.state.readBlock(index)
 
       checkSnapshot(this, index)
       if (coreBlock !== null) return coreBlock
@@ -904,7 +989,7 @@ class Hypercore extends EventEmitter {
     // lets check the bitfield to see if we got it during the above async calls
     // this is the last resort before replication, so always safe.
     if (this.core.bitfield.get(index)) {
-      const coreBlock = await readBlock(this.state.storage.read(), index)
+      const coreBlock = await this.state.readBlock(index)
       // TODO: this should not be needed, only needed atm in case we are doing a moveTo during this (we should fix)
       if (coreBlock !== null) return coreBlock
     }
@@ -916,6 +1001,7 @@ class Hypercore extends EventEmitter {
     if (this.onwait) this.onwait(index, this)
 
     const activeRequests = (opts && opts.activeRequests) || this.activeRequests
+    if (isRequestsDestroyed(activeRequests)) throw REQUEST_CANCELLED()
 
     const force = opts ? opts.force === true : false
     const req = this.core.replicator.addBlock(activeRequests, index, force)
@@ -1173,12 +1259,12 @@ class Hypercore extends EventEmitter {
       if (!p) return false
 
       const tx = this.core.storage.write()
-      for (const node of p.proof.upgrade.nodes) {
+      for (const node of p.nodes) {
         tx.putTreeNode(node)
       }
       await tx.flush()
 
-      const succeed = p.proof.upgrade.nodes.length !== 0
+      const succeed = p.nodes.length !== 0
       if (succeed) {
         this.core.replicator.setPushOnly(false)
       }
@@ -1324,12 +1410,6 @@ function checkSnapshot(snapshot, index) {
   }
 }
 
-function readBlock(rx, index) {
-  const promise = rx.getBlock(index)
-  rx.tryFlush()
-  return promise
-}
-
 function initOnce(session, storage, key, opts) {
   if (storage === null) storage = opts.storage || null
   if (key === null) key = opts.key || null
@@ -1352,6 +1432,7 @@ function initOnce(session, storage, key, opts) {
     keyPair: opts.keyPair,
     legacy: opts.legacy,
     manifest: opts.manifest,
+    group: opts.group,
     globalCache: opts.globalCache || null // session is a temp option, not to be relied on unless you know what you are doing (no semver guarantees)
   })
 }
@@ -1392,4 +1473,9 @@ function createDiscoveryKeyHandler(fn) {
     if (!id || id.byteLength !== 32) throw BAD_ARGUMENT('Invalid discovery key')
     return fn(id)
   }
+}
+
+function isRequestsDestroyed(activeRequests) {
+  // TODO: move this to an object instead so we can store a property in next major
+  return activeRequests.length > 0 && activeRequests[0] === null
 }

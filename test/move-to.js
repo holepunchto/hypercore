@@ -1,7 +1,8 @@
 const test = require('brittle')
 const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
-const { create } = require('./helpers')
+const Hypercore = require('../')
+const { create, createStorage } = require('./helpers')
 
 test('move - basic', async function (t) {
   t.plan(9)
@@ -109,4 +110,51 @@ test('move - snapshots', async function (t) {
   await snap.close()
   await core.close()
   await core2.close()
+})
+
+test('move - re-arms the orphaned event on the target core', async function (t) {
+  const core = await create(t)
+
+  const sess = core.session({ name: 'session' })
+  await sess.append('1')
+  await core.commit(sess)
+
+  const keyPair = crypto.keyPair()
+  const manifest = {
+    prologue: { length: core.length, hash: core.state.hash() },
+    signers: [{ publicKey: keyPair.publicKey }]
+  }
+
+  const db2 = await createStorage(t)
+  const core2 = Hypercore.createCore(db2, { manifest, keyPair }) // autoClose: false
+  const s2 = new Hypercore(null, null, { core: core2 })
+  await s2.ready()
+  await core2.copyPrologue(core.state)
+
+  const weakSession = s2.session({ weak: true })
+  await weakSession.ready()
+
+  let orphaned = 0
+  weakSession.on('orphaned', () => {
+    orphaned++
+  })
+
+  // core2 has no active sessions left, so it latches orphaned
+  await s2.close()
+  t.is(orphaned, 1, 'orphaned fired')
+  t.is(core2.orphaned, true, 'flag latched')
+
+  // a strong session arrives through moveTo
+  await sess.state.moveTo(weakSession, core2.state.length)
+  t.is(core2.activeSessions, 1, 'moved session is active on the target')
+  t.is(core2.orphaned, false, 'flag re-armed by the transfer')
+
+  // ...and leaves again
+  await sess.close()
+  t.is(orphaned, 2, 'weak session is notified again')
+
+  await weakSession.close()
+  await core2.close()
+  await db2.close()
+  await core.close()
 })

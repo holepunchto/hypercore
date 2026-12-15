@@ -1,5 +1,6 @@
 const test = require('brittle')
 const b4a = require('b4a')
+const crypto = require('hypercore-crypto')
 const CoreStorage = require('hypercore-storage')
 const { MerkleTree } = require('../lib/merkle-tree')
 const Core = require('../lib/core')
@@ -242,6 +243,44 @@ test('core - verify parallel upgrades', async function (t) {
   t.alike(tree2.signature, tree1.signature)
 })
 
+test('core - audit bitfield repair invalidates the tail cache', async function (t) {
+  const { core } = await create(t)
+
+  await core.state.append([b4a.from('0'), b4a.from('1'), b4a.from('2'), b4a.from('3')])
+  t.is(core.tailContiguousLength, 4)
+
+  const tx = core.state.storage.write()
+  tx.deleteBlock(3)
+  await tx.flush()
+
+  const stats = await core.audit({ tree: false, blocks: false, bitfield: true })
+
+  t.is(stats.droppedBits, 1)
+  t.is(core.tailContiguousLength, 0)
+})
+
+test('core - prologue copy invalidates the tail cache', async function (t) {
+  const { core: src } = await create(t)
+
+  await src.state.append([b4a.from('a'), b4a.from('b')])
+
+  const manifest = { ...src.header.manifest }
+  manifest.prologue = { length: src.state.length, hash: await src.state.hash() }
+
+  const { core: dst } = await create(t, { manifest })
+
+  const batch = src.state.createTreeBatch()
+  const proof = await getProof(src, { upgrade: { start: 0, length: src.state.length } })
+  proof.upgrade.signature = dst.verifier.sign(batch, src.header.keyPair)
+
+  t.ok(await dst.verify(proof))
+  t.is(dst.state.length, 2)
+  t.is(dst.tailContiguousLength, 0, 'the upgraded head has no blocks yet')
+
+  await dst.copyPrologue(src.state)
+  t.is(dst.tailContiguousLength, 2, 'copied prologue bits invalidate the empty tail')
+})
+
 test('core - clone', async function (t) {
   const { core } = await create(t)
 
@@ -407,6 +446,37 @@ test('core - copyPrologue many', async function (t) {
 
   t.alike(await getBlock(copy4, 0), b4a.from('a'))
   t.alike(await getBlock(copy4, 1), b4a.from('b'))
+})
+
+test('core - an empty non writable core signals downloading', async function (t) {
+  const keyPair = crypto.keyPair()
+
+  {
+    const { core, reopen } = await create(t, { key: keyPair.publicKey })
+    t.is(core.state.length, 0)
+    t.ok(core.replicator.downloading, 'empty non writable core is downloading')
+
+    // still empty on reopen, so we still have nothing to go on
+    const resumed = await reopen()
+    t.ok(resumed.replicator.downloading, 'still downloading while empty')
+  }
+
+  {
+    // we authored it, there is nothing to learn from a peer
+    const { core } = await create(t)
+    t.absent(core.replicator.downloading, 'writable core is not downloading')
+  }
+
+  {
+    // an ordinary core with data on disk is left alone
+    const { core, reopen } = await create(t)
+    await core.state.append([b4a.from('hello')])
+    await core.close()
+
+    const resumed = await reopen()
+    t.is(resumed.state.length, 1)
+    t.absent(resumed.replicator.downloading, 'resumed core with data is not downloading')
+  }
 })
 
 async function create(t, opts = {}) {

@@ -1,7 +1,5 @@
 const test = require('brittle')
-const { LocalWants, RemoteWants, WANT_BATCH } = require('../lib/wants.js')
-
-const MAX = 512
+const { LocalWants, RemoteWants, WANT_BATCH, MAX } = require('../lib/wants.js')
 
 test('local want - .add() returns obj', (t) => {
   const peer = {}
@@ -179,6 +177,26 @@ test('remote want - hasRange()', (t) => {
   t.ok(remoteWants.hasRange(64, 1), 'uses .has() for length 1')
   t.absent(remoteWants.hasRange(1024, 1), 'uses .has() for length 1 w/ miss')
   t.ok(remoteWants.hasRange(1024, 512), 'hits max checks')
+})
+
+test('remote want - hasAny() matches a range that contains the want', (t) => {
+  const localWants = new LocalWants({})
+  const remoteWants = new RemoteWants()
+
+  // a narrow any range, as sent by a converging seek
+  const want = localWants.addAnyRange(4992, 16, makeHandler({ pass: () => {} }))
+  t.ok(want.any, 'any ranges go on the wire now that small wants are the default')
+
+  remoteWants.add(want)
+
+  t.ok(remoteWants.hasRange(4992, 16), 'broadcast matching the want exactly')
+  t.ok(remoteWants.hasRange(4995, 2), 'broadcast inside the want')
+  t.ok(remoteWants.hasRange(4900, 100), 'broadcast overlapping the start of the want')
+  t.ok(remoteWants.hasRange(5000, 100), 'broadcast overlapping the end of the want')
+  t.ok(remoteWants.hasRange(4000, 2000), 'broadcast containing the whole want')
+
+  t.absent(remoteWants.hasRange(0, 1000), 'broadcast before the want')
+  t.absent(remoteWants.hasRange(8192, 1000), 'broadcast after the want')
 })
 
 function makeHandler(t, handlers = []) {
