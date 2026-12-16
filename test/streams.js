@@ -1,7 +1,7 @@
 const test = require('brittle')
 const b4a = require('b4a')
 
-const { create } = require('./helpers')
+const { create, replicate, unreplicate } = require('./helpers')
 
 test('basic read stream', async function (t) {
   const core = await create(t)
@@ -173,4 +173,51 @@ test('basic byte stream with custom byteOffset but default byteLength', async fu
   }
 
   t.is(expected.length, 0)
+})
+
+test('byte stream with timeout', async function (t) {
+  const a = await create(t)
+  await a.append(['hello', 'world'])
+
+  const b = await create(t, a.key)
+
+  const stream = b.createByteStream({ byteLength: 10, timeout: 1 })
+
+  await t.exception(async () => {
+    for await (const data of stream) t.fail('should not read ' + data)
+  }, /REQUEST_TIMEOUT/)
+})
+
+test('byte stream with wait: false ends at a missing block', async function (t) {
+  const a = await create(t)
+  await a.append(['hello', 'world'])
+
+  const b = await create(t, a.key)
+  const s = replicate(a, b, t)
+
+  await b.get(0)
+  unreplicate(s)
+
+  const expected = ['hello']
+
+  for await (const data of b.createByteStream({ byteLength: 10, wait: false })) {
+    t.alike(b4a.toString(data), expected.shift())
+  }
+
+  t.is(expected.length, 0)
+})
+
+test('byte stream with wait: false ends when byteOffset cannot be found', async function (t) {
+  const a = await create(t)
+  await a.append(['hello', 'world'])
+
+  const b = await create(t, a.key)
+
+  let count = 0
+  for await (const data of b.createByteStream({ byteOffset: 5, byteLength: 5, wait: false })) {
+    t.fail('should not read ' + data)
+    count++
+  }
+
+  t.is(count, 0)
 })
