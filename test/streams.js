@@ -176,10 +176,7 @@ test('basic byte stream with custom byteOffset but default byteLength', async fu
 })
 
 test('byte stream with timeout', async function (t) {
-  const a = await create(t)
-  await a.append(['hello', 'world'])
-
-  const b = await create(t, a.key)
+  const b = await create(t, b4a.alloc(32).fill('a'))
 
   const stream = b.createByteStream({ byteLength: 10, timeout: 1 })
 
@@ -208,10 +205,7 @@ test('byte stream with wait: false ends at a missing block', async function (t) 
 })
 
 test('byte stream with wait: false ends when byteOffset cannot be found', async function (t) {
-  const a = await create(t)
-  await a.append(['hello', 'world'])
-
-  const b = await create(t, a.key)
+  const b = await create(t, b4a.alloc(32).fill('a'))
 
   let count = 0
   for await (const data of b.createByteStream({ byteOffset: 5, byteLength: 5, wait: false })) {
