@@ -244,3 +244,21 @@ test('byte stream with wait: false does not wait for peers on open', async funct
 
   t.is(await Promise.race([read, timeout]), 0)
 })
+
+test('byte stream with wait: false does not prefetch', async function (t) {
+  const a = await create(t)
+  await a.append(['hello', 'world', 'verden', 'welt'])
+
+  const b = await create(t, a.key)
+  replicate(a, b, t)
+
+  await b.get(0)
+
+  const chunks = []
+  for await (const data of b.createByteStream({ byteLength: 5, wait: false })) chunks.push(data)
+  t.alike(b4a.concat(chunks), b4a.from('hello'))
+
+  await new Promise((resolve) => setTimeout(resolve, 200))
+
+  t.is(await b.has(1), false)
+})
