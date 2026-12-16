@@ -692,7 +692,7 @@ test('get undefined block is not allowed', async function (t) {
     await core.get(undefined)
     t.fail()
   } catch (err) {
-    t.pass(err.code, 'ERR_ASSERTION')
+    t.is(err.code, 'ERR_ASSERTION')
   }
 
   await core.close()
