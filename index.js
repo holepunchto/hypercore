@@ -1135,7 +1135,7 @@ class Hypercore extends EventEmitter {
 
   async truncate(newLength = 0, opts = {}) {
     if (this.opened === false) await this.opening
-    if (this.closing) throw SESSION_CLOSED('Cannot append to a closed session', this.discoveryKey)
+    if (this.closing) throw SESSION_CLOSED('Cannot truncate a closed session', this.discoveryKey)
 
     const {
       fork = this.state.fork + 1,
@@ -1146,7 +1146,7 @@ class Hypercore extends EventEmitter {
     const isDefault = this.state === this.core.state
     const writable = !this._readonly && !!(signature || (keyPair && keyPair.secretKey))
     if (isDefault && writable === false && (newLength > 0 || fork !== this.state.fork)) {
-      throw SESSION_NOT_WRITABLE('cannot append to a non-writable core', this.discoveryKey)
+      throw SESSION_NOT_WRITABLE('cannot truncate a non-writable core', this.discoveryKey)
     }
 
     await this.state.truncate(newLength, fork, { keyPair, signature })
