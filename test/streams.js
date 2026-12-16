@@ -221,3 +221,26 @@ test('byte stream with wait: false ends when byteOffset cannot be found', async 
 
   t.is(count, 0)
 })
+
+test('byte stream with wait: false does not wait for peers on open', async function (t) {
+  const a = await create(t)
+  await a.append(['hello', 'world'])
+
+  const b = await create(t, a.key)
+
+  const done = b.findingPeers()
+  t.teardown(done)
+
+  const read = (async () => {
+    let count = 0
+    for await (const data of b.createByteStream({ wait: false })) {
+      t.fail('should not read ' + data)
+      count++
+    }
+    return count
+  })()
+
+  const timeout = new Promise((resolve) => setTimeout(resolve, 500, 'timed out'))
+
+  t.is(await Promise.race([read, timeout]), 0)
+})
