@@ -380,6 +380,44 @@ test('tailContiguousLength - atomic commits keep the shared default semantics', 
   await atomic2.close()
 })
 
+test('tailContiguousLength - atomic clear then append keeps the hole on reopen', async function (t) {
+  const createCore = await createStored(t)
+  const core = await createCore()
+  await core.ready()
+  await core.append(['0', '1', '2', '3', '4'])
+
+  const atom = core.state.storage.createAtom()
+  let firstHints = null
+  atom.onflush(async () => {
+    firstHints = await storedHints(core)
+  })
+  const atomic = core.session({ atom })
+  await atomic.ready()
+
+  await atomic.clear(3)
+  await atomic.append('5')
+  t.is(core.tailContiguousLength, 5, 'an unflushed draft keeps the parent tail')
+
+  let observed = null
+  core.once('append', () => (observed = core.tailContiguousLength))
+  await atom.flush()
+  t.is(observed, 2, 'the append listener sees the hole')
+  t.ok(
+    firstHints && firstHints.hints.tailContiguousLength <= 2,
+    'the first durable hint cannot span the hole'
+  )
+
+  await atomic.close()
+  await core.close()
+
+  const reopened = await createCore()
+  await reopened.ready()
+  t.teardown(() => reopened.close())
+
+  t.is(await reopened.has(3), false, 'the cleared block is missing')
+  t.is(reopened.tailContiguousLength, 2, 'the reopened run is [4, 6)')
+})
+
 test('tailContiguousLength - a reopened sparse core is seeded from the stored hint', async function (t) {
   const createCore = await createStored(t)
 
