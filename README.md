@@ -313,7 +313,7 @@ The core will also gossip to peers it is connected to, that is no longer has the
 
 ```js
 {
-  diff: false // Returned `cleared` bytes object is null unless you enable this
+  diff: false // When enabled `.clear()` returns `{ blocks }`, the number of `blocks` actually removed (ie. skipping any that were already cleared), instead of `null`
 }
 ```
 
