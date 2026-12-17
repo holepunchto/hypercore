@@ -217,6 +217,17 @@ test('bitfield - find first, all ones', async function (t) {
   t.is(b.findFirst(true, 2 ** 22 + 1), 2 ** 22 + 1)
 })
 
+test('bitfield - find first never returns less than the position', async function (t) {
+  const b = await Bitfield.open(await createStorage(t), 0)
+
+  const capacity = b._segments.maxLength * 2 ** 21
+
+  t.is(b.findFirst(false, capacity + 1), capacity + 1)
+  t.is(b.findFirst(false, capacity * 2), capacity * 2)
+  t.is(b.firstUnset(capacity * 2 + 1), capacity * 2 + 1)
+  t.is(b.findFirst(true, capacity + 1), -1)
+})
+
 test('bitfield - find last, all zeroes', async function (t) {
   const b = await Bitfield.open(await createStorage(t), 0)
 
