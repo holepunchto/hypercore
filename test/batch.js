@@ -758,3 +758,18 @@ test('compact all batches', async function (t) {
   await a2.close()
   await a3.close()
 })
+
+test('batch commit that adds no blocks keeps the core readable', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b'])
+
+  const b = core.session({ name: 'batch' })
+  await b.ready()
+  await core.commit(b)
+  await b.close()
+
+  const clone = await create(t, core.key)
+  replicate(core, clone, t)
+
+  t.alike(await clone.get(1, { timeout: 5000 }), b4a.from('b'))
+})
