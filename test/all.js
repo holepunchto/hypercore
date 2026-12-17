@@ -19,6 +19,7 @@ async function runTests() {
   await import('./encodings.js')
   await import('./encryption.js')
   await import('./extension.js')
+  await import('./fsync.js')
   await import('./fully-remote-proof.js')
   await import('./groups.js')
   await import('./manifest.js')
