@@ -26,6 +26,25 @@ test('encrypted append and get', async function (t) {
   t.absent(encrypted.includes('hello'))
 })
 
+test('encrypted snapshot byteLength excludes padding', async function (t) {
+  const a = await create(t, { encryption: { key: encryptionKey } })
+
+  await a.append(['hello', 'world'])
+
+  const snap = a.snapshot()
+  await snap.ready()
+
+  t.is(a.byteLength, 10)
+  t.is(snap.byteLength, 10)
+  t.is((await snap.info()).byteLength, 10)
+
+  const chunks = []
+  for await (const data of snap.createByteStream()) chunks.push(data)
+  t.alike(b4a.concat(chunks), b4a.from('helloworld'))
+
+  await snap.close()
+})
+
 test('get with decrypt option', async function (t) {
   const a = await create(t, { encryption: { key: encryptionKey } })
 
