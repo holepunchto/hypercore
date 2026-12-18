@@ -1529,6 +1529,56 @@ test('manifest - persist if manifest is updated', async function (t) {
   }
 })
 
+test('manifest - writable', async function (t) {
+  const keyPair = crypto.keyPair()
+
+  const manifest = Verifier.createManifest({
+    quorum: 1,
+    signers: [
+      {
+        signature: 'ed25519',
+        publicKey: keyPair.publicKey
+      }
+    ]
+  })
+
+  const key = Verifier.manifestHash(manifest)
+
+  t.comment('correct keyPair & manifest')
+  const writer = await create(t, { compat: false, manifest, keyPair })
+  t.alike(writer.key, key, 'matching key to manifest')
+
+  t.ok(writer.keyPair, 'keyPair loaded')
+  t.ok(writer.writable, 'writable')
+
+  await t.execution(writer.append('hello'), 'can append')
+
+  t.is(writer.length, 1, 'length updated')
+
+  t.comment('no keyPair, only manifest')
+  const reader = await create(t, { compat: false, manifest })
+
+  t.alike(reader.key, key, 'still matches key')
+
+  t.absent(reader.keyPair, 'no keyPair loaded')
+  t.absent(reader.writable, 'not writable')
+
+  await t.exception(reader.append('hello'), 'append failed')
+
+  t.is(reader.length, 0, 'length didnt update')
+
+  t.comment('bad keyPair')
+  const imposter = await create(t, { compat: false, manifest, keyPair: crypto.keyPair() })
+  t.alike(imposter.key, key, 'key matches manifest')
+
+  t.ok(imposter.keyPair, 'loaded keyPair')
+  t.ok(imposter.writable, 'writable')
+
+  await t.exception(imposter.append('hello'), 'append failed')
+
+  t.is(imposter.length, 0, 'length didnt update')
+})
+
 test('manifest - getManifest raw option returns encoded buffer', async function (t) {
   const core = await create(t, { compat: false })
   await core.ready()
