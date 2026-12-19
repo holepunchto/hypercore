@@ -535,3 +535,29 @@ test('atomic - flush does not revert blocks the parent got meanwhile', async fun
 
   await b.close()
 })
+
+test('atomic - flush keeps a fork the parent got meanwhile', async function (t) {
+  const open = await createStored(t)
+  let core = await open()
+  await core.append(['a', 'b'])
+
+  const atom = core.state.storage.createAtom()
+  const atomic = core.session({ atom })
+  await atomic.ready()
+
+  await core.truncate(core.length)
+  t.is(core.fork, 1)
+
+  await atom.flush()
+  t.is(core.fork, 1, 'fork kept in memory')
+
+  await atomic.close()
+  await core.close()
+
+  core = await open()
+  await core.ready()
+  t.is(core.length, 2)
+  t.is(core.fork, 1, 'fork kept on disk')
+
+  await core.close()
+})
