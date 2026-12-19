@@ -4,7 +4,7 @@ const crypto = require('hypercore-crypto')
 
 const Hypercore = require('../')
 const { MerkleTree } = require('../lib/merkle-tree.js')
-const { create, createStorage } = require('./helpers')
+const { create, createStorage, createStored, replicate, unreplicate } = require('./helpers')
 
 test('atomic - session', async function (t) {
   const core = await create(t)
@@ -501,4 +501,37 @@ test('atomic - snapshot while atomic session closes during flush', async functio
   await flushing
 
   await snap.close()
+})
+
+test('atomic - flush does not revert blocks the parent got meanwhile', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b'])
+
+  const open = await createStored(t)
+  let b = await open(a.key)
+  await b.ready()
+
+  const streams = replicate(a, b, t)
+  await b.download({ start: 0, end: 2 }).done()
+
+  const atom = b.state.storage.createAtom()
+  const atomic = b.session({ atom })
+  await atomic.ready()
+
+  await a.append(['c', 'd', 'e'])
+  await b.download({ start: 2, end: 5 }).done()
+  t.is(b.length, 5)
+
+  await atom.flush()
+  t.is(b.length, 5, 'not reverted in memory')
+
+  await atomic.close()
+  await unreplicate(streams)
+  await b.close()
+
+  b = await open(a.key)
+  await b.ready()
+  t.is(b.length, 5, 'not reverted on disk')
+
+  await b.close()
 })
