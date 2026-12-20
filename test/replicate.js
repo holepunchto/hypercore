@@ -488,7 +488,7 @@ test('invalid signature fails', async function (t) {
 })
 
 test('invalid capability fails', async function (t) {
-  t.plan(3)
+  t.plan(7)
 
   const a = await create(t)
   const b = await create(t)
@@ -499,8 +499,12 @@ test('invalid capability fails', async function (t) {
 
   const [s1, s2] = replicate(a, b, t)
 
-  b.on('verification-error', function (err) {
+  b.on('verification-error', function (err, req, res, from) {
     t.is(err.code, 'INVALID_CAPABILITY')
+    t.is(req, null)
+    t.is(res, null)
+    t.is(b.replicator.stats.invalidData, 1)
+    t.is(from.stats.invalidData, 1)
   })
 
   s1.on('error', (err) => {
