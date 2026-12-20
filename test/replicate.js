@@ -488,7 +488,7 @@ test('invalid signature fails', async function (t) {
 })
 
 test('invalid capability fails', async function (t) {
-  t.plan(2)
+  t.plan(3)
 
   const a = await create(t)
   const b = await create(t)
@@ -499,11 +499,14 @@ test('invalid capability fails', async function (t) {
 
   const [s1, s2] = replicate(a, b, t)
 
+  b.on('verification-error', function (err) {
+    t.is(err.code, 'INVALID_CAPABILITY')
+  })
+
   s1.on('error', (err) => {
     t.ok(err, 'stream closed')
   })
 
-  // TODO: move this to the verification-error handler like above...
   s2.on('error', (err) => {
     t.is(err.code, 'INVALID_CAPABILITY')
   })
