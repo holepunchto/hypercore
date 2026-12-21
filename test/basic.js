@@ -606,7 +606,7 @@ test('disable writable option', async function (t) {
     await core.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await core.close()
@@ -629,7 +629,7 @@ test('disable session writable option', async function (t) {
     await session.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await session.close()
@@ -647,7 +647,7 @@ test('session of a session with the writable option disabled', async function (t
     await s2.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await s1.close()
@@ -670,7 +670,7 @@ test('writable session on a readable only core', async function (t) {
     await s.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await s.close()
@@ -707,7 +707,7 @@ test('get undefined block is not allowed', async function (t) {
     await core.get(undefined)
     t.fail()
   } catch (err) {
-    t.pass(err.code, 'ERR_ASSERTION')
+    t.is(err.code, 'ERR_ASSERTION')
   }
 
   await core.close()
