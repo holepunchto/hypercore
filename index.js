@@ -1249,14 +1249,22 @@ class Hypercore extends EventEmitter {
   }
 
   async recoverFromRemoteProof(remoteProof) {
+    const repairMode = this.core._repairMode
+    const pushOnly = this.core.replicator.pushOnly
+
     this.core.replicator.setPushOnly(true)
     this.core._repairMode = true
 
     await this.core.state.mutex.lock()
 
+    let succeed = false
+
     try {
       const p = await verify(this.core.db, remoteProof)
       if (!p) return false
+
+      if (!b4a.equals(p.discoveryKey, this.discoveryKey)) return false
+      if (p.proof.fork !== this.core.state.fork) return false
 
       const tx = this.core.storage.write()
       for (const node of p.nodes) {
@@ -1264,12 +1272,11 @@ class Hypercore extends EventEmitter {
       }
       await tx.flush()
 
-      const succeed = p.nodes.length !== 0
-      if (succeed) {
-        this.core.replicator.setPushOnly(false)
-      }
+      succeed = p.nodes.length !== 0
       return succeed
     } finally {
+      this.core._repairMode = repairMode
+      this.core.replicator.setPushOnly(succeed ? false : pushOnly)
       this.core.state.mutex.unlock()
     }
   }
