@@ -210,6 +210,21 @@ test('truncate event has truncated-length and fork', async function (t) {
   await core.close()
 })
 
+test('truncate errors name the truncate operation', async function (t) {
+  const core = new Hypercore(await createStorage(t))
+  await core.append(['a', 'b', 'c'])
+
+  const clone = new Hypercore(await createStorage(t), core.key)
+  await clone.ready()
+
+  await t.exception(clone.truncate(1), /SESSION_NOT_WRITABLE: cannot truncate/)
+
+  await core.close()
+  await t.exception(core.truncate(1), /SESSION_CLOSED: Cannot truncate/)
+
+  await clone.close()
+})
+
 test('treeHash gets the tree hash at a given core length', async function (t) {
   const core = new Hypercore(await createStorage(t))
   await core.ready()
