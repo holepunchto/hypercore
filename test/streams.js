@@ -64,6 +64,25 @@ test('read stream with end and live (live should be ignored)', async function (t
   t.alike(collected, expected)
 })
 
+test('read stream timeout 0 overrides the core timeout', async function (t) {
+  const a = await create(t)
+  await a.append(['hello'])
+
+  const b = await create(t, a.key, { timeout: 1 })
+
+  const stream = b.createReadStream({ start: 0, end: 1, timeout: 0 })
+  const read = (async () => {
+    const blocks = []
+    for await (const data of stream) blocks.push(b4a.toString(data))
+    return blocks
+  })()
+
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  replicate(a, b, t)
+
+  t.alike(await read, ['hello'])
+})
+
 test('basic write+read stream', async function (t) {
   const core = await create(t)
 

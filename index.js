@@ -666,7 +666,7 @@ class Hypercore extends EventEmitter {
    */
   get byteLength() {
     if (this.opened === false) return 0
-    if (this._snapshot) return this._snapshot.byteLength
+    if (this._snapshot) return this._snapshot.byteLength - this._snapshot.length * this.padding
     return this.state.byteLength - this.state.length * this.padding
   }
 
@@ -1135,7 +1135,7 @@ class Hypercore extends EventEmitter {
 
   async truncate(newLength = 0, opts = {}) {
     if (this.opened === false) await this.opening
-    if (this.closing) throw SESSION_CLOSED('Cannot append to a closed session', this.discoveryKey)
+    if (this.closing) throw SESSION_CLOSED('Cannot truncate a closed session', this.discoveryKey)
 
     const {
       fork = this.state.fork + 1,
@@ -1146,7 +1146,7 @@ class Hypercore extends EventEmitter {
     const isDefault = this.state === this.core.state
     const writable = !this._readonly && !!(signature || (keyPair && keyPair.secretKey))
     if (isDefault && writable === false && (newLength > 0 || fork !== this.state.fork)) {
-      throw SESSION_NOT_WRITABLE('cannot append to a non-writable core', this.discoveryKey)
+      throw SESSION_NOT_WRITABLE('cannot truncate a non-writable core', this.discoveryKey)
     }
 
     await this.state.truncate(newLength, fork, { keyPair, signature })
@@ -1249,14 +1249,22 @@ class Hypercore extends EventEmitter {
   }
 
   async recoverFromRemoteProof(remoteProof) {
+    const repairMode = this.core._repairMode
+    const pushOnly = this.core.replicator.pushOnly
+
     this.core.replicator.setPushOnly(true)
     this.core._repairMode = true
 
     await this.core.state.mutex.lock()
 
+    let succeed = false
+
     try {
       const p = await verify(this.core.db, remoteProof)
       if (!p) return false
+
+      if (!b4a.equals(p.discoveryKey, this.discoveryKey)) return false
+      if (p.proof.fork !== this.core.state.fork) return false
 
       const tx = this.core.storage.write()
       for (const node of p.nodes) {
@@ -1264,12 +1272,11 @@ class Hypercore extends EventEmitter {
       }
       await tx.flush()
 
-      const succeed = p.nodes.length !== 0
-      if (succeed) {
-        this.core.replicator.setPushOnly(false)
-      }
+      succeed = p.nodes.length !== 0
       return succeed
     } finally {
+      this.core._repairMode = repairMode
+      this.core.replicator.setPushOnly(succeed ? false : pushOnly)
       this.core.state.mutex.unlock()
     }
   }

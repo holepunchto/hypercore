@@ -210,6 +210,21 @@ test('truncate event has truncated-length and fork', async function (t) {
   await core.close()
 })
 
+test('truncate errors name the truncate operation', async function (t) {
+  const core = new Hypercore(await createStorage(t))
+  await core.append(['a', 'b', 'c'])
+
+  const clone = new Hypercore(await createStorage(t), core.key)
+  await clone.ready()
+
+  await t.exception(clone.truncate(1), /SESSION_NOT_WRITABLE: cannot truncate/)
+
+  await core.close()
+  await t.exception(core.truncate(1), /SESSION_CLOSED: Cannot truncate/)
+
+  await clone.close()
+})
+
 test('treeHash gets the tree hash at a given core length', async function (t) {
   const core = new Hypercore(await createStorage(t))
   await core.ready()
@@ -591,7 +606,7 @@ test('disable writable option', async function (t) {
     await core.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await core.close()
@@ -614,7 +629,7 @@ test('disable session writable option', async function (t) {
     await session.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await session.close()
@@ -632,7 +647,7 @@ test('session of a session with the writable option disabled', async function (t
     await s2.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await s1.close()
@@ -655,7 +670,7 @@ test('writable session on a readable only core', async function (t) {
     await s.append('abc')
     t.fail('should have failed')
   } catch (err) {
-    t.pass(err.code, 'SESSION_NOT_WRITABLE')
+    t.is(err.code, 'SESSION_NOT_WRITABLE')
   }
 
   await s.close()
@@ -692,7 +707,7 @@ test('get undefined block is not allowed', async function (t) {
     await core.get(undefined)
     t.fail()
   } catch (err) {
-    t.pass(err.code, 'ERR_ASSERTION')
+    t.is(err.code, 'ERR_ASSERTION')
   }
 
   await core.close()

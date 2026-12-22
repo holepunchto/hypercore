@@ -398,3 +398,27 @@ test('tailContiguousLength - a reopened sparse core scans once then reuses', asy
   t.is(b.tailContiguousLength, 4)
   t.alike(scans, [{ method: 'lastUnset', position: 5 }])
 })
+
+test('tailContiguousLength - a persisted hint is cleared on open', async function (t) {
+  const createCore = await createStored(t)
+
+  const a = await createCore()
+  await a.ready()
+  await a.append(['0', '1', '2', '3', '4', '5'])
+
+  const tx = a.core.storage.write()
+  tx.setHints({ contiguousLength: 6, tailContiguousLength: 6 })
+  await tx.flush()
+  await a.close()
+
+  const b = await createCore()
+  await b.ready()
+  t.teardown(() => b.close())
+
+  const rx = b.core.storage.read()
+  const [hints] = await Promise.all([rx.getHints(), rx.tryFlush()])
+
+  t.is(hints.tailContiguousLength, 0)
+  t.is(hints.contiguousLength, 6)
+  t.is(b.tailContiguousLength, 6)
+})

@@ -26,6 +26,25 @@ test('encrypted append and get', async function (t) {
   t.absent(encrypted.includes('hello'))
 })
 
+test('encrypted snapshot byteLength excludes padding', async function (t) {
+  const a = await create(t, { encryption: { key: encryptionKey } })
+
+  await a.append(['hello', 'world'])
+
+  const snap = a.snapshot()
+  await snap.ready()
+
+  t.is(a.byteLength, 10)
+  t.is(snap.byteLength, 10)
+  t.is((await snap.info()).byteLength, 10)
+
+  const chunks = []
+  for await (const data of snap.createByteStream()) chunks.push(data)
+  t.alike(b4a.concat(chunks), b4a.from('helloworld'))
+
+  await snap.close()
+})
+
 test('get with decrypt option', async function (t) {
   const a = await create(t, { encryption: { key: encryptionKey } })
 
@@ -372,6 +391,71 @@ test('encryption backwards compatibility', async function (t) {
     t.alike(await block.get(i, { raw: true }), fixtures[3][i])
   }
 })
+
+test('encrypted atomic truncate and append uses the session fork', async function (t) {
+  const core = await create(t, { encryption: { key: encryptionKey } })
+  await core.append(['hello', 'world'])
+
+  const before = await core.get(1, { raw: true })
+
+  const atom = core.state.storage.createAtom()
+  const atomic = core.session({ atom })
+
+  await atomic.truncate(1)
+  await atomic.append('other')
+  await atom.flush()
+
+  const after = await core.get(1, { raw: true })
+
+  t.is(core.fork, 1)
+  t.alike(await core.get(1), b4a.from('other'))
+  t.unlike(after.subarray(0, 8), before.subarray(0, 8))
+  t.unlike(xor(before.subarray(8), after.subarray(8)), xor(b4a.from('world'), b4a.from('other')))
+
+  await atomic.close()
+})
+
+test('encrypted named session uses the core fork after truncate', async function (t) {
+  const core = await create(t, { encryption: { key: encryptionKey } })
+  await core.append(['hello', 'world'])
+
+  const session = core.session({ name: 'batch' })
+  await session.ready()
+
+  await session.truncate(1)
+  await session.append('world')
+
+  t.is(session.fork, 1)
+  t.alike(await session.get(1, { raw: true }), await core.get(1, { raw: true }))
+
+  await session.close()
+})
+
+test('default encryption reloads keys on compat change', function (t) {
+  const DefaultEncryption = require('../lib/default-encryption')
+  const key = b4a.alloc(32, 1)
+
+  const enc = new DefaultEncryption(encryptionKey, key, { compat: false })
+  const expected = new DefaultEncryption(encryptionKey, key, { compat: true })
+
+  const a = b4a.alloc(16, 'a')
+  const b = b4a.alloc(16, 'a')
+
+  enc.encrypt(0, a, 0, { key, compat: true })
+  expected.encrypt(0, b, 0, { key, compat: true })
+
+  t.is(enc.compat, true)
+  t.alike(a, b)
+
+  enc.decrypt(0, a, { key, compat: true })
+  t.alike(a.subarray(8), b4a.alloc(8, 'a'))
+})
+
+function xor(a, b) {
+  const out = b4a.alloc(a.byteLength)
+  for (let i = 0; i < out.byteLength; i++) out[i] = a[i] ^ b[i]
+  return out
+}
 
 function getBlock(core, index) {
   const batch = core.core.storage.read()

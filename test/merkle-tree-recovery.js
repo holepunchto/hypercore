@@ -1,5 +1,6 @@
 const test = require('brittle')
 const flat = require('flat-tree')
+const crypto = require('hypercore-crypto')
 const { once } = require('events')
 const { MerkleTree } = require('../lib/merkle-tree.js')
 const Hypercore = require('../index.js')
@@ -476,4 +477,64 @@ test('recover - bad merkle root - atomically updates storage', async (t) => {
     t.teardown(() => storage.close())
     return storage
   }
+})
+
+test('recover - fully remote proof for another core is not applied', async (t) => {
+  const storage = await createStorage(t)
+  t.teardown(() => storage.close())
+
+  const a = new Hypercore(storage, { keyPair: crypto.keyPair() })
+  const b = new Hypercore(storage, { keyPair: crypto.keyPair() })
+  await a.ready()
+  await b.ready()
+  t.teardown(() => a.close())
+  t.teardown(() => b.close())
+
+  for (let i = 0; i < 8; i++) {
+    await a.append('a' + i)
+    await b.append('b' + i)
+  }
+
+  const [rootIndex] = flat.fullRoots(2 * 8)
+  const before = await MerkleTree.get(b.core, rootIndex)
+  const p = await a.generateRemoteProofForTreeNode(rootIndex)
+
+  t.absent(await b.recoverFromRemoteProof(p))
+  t.alike(await MerkleTree.get(b.core, rootIndex), before)
+  t.absent(b.core._repairMode)
+  t.absent(b.core.replicator.pushOnly)
+})
+
+test('recover - fully remote proof from another fork is not applied', async (t) => {
+  const core = await create(t)
+
+  for (let i = 0; i < 8; i++) await core.append('i' + i)
+
+  const [rootIndex] = flat.fullRoots(2 * 8)
+  const p = await core.generateRemoteProofForTreeNode(rootIndex)
+
+  await core.truncate(4)
+  for (let i = 4; i < 8; i++) await core.append('j' + i)
+
+  const before = await MerkleTree.get(core.core, rootIndex)
+
+  t.is(core.fork, 1)
+  t.absent(await core.recoverFromRemoteProof(p))
+  t.alike(await MerkleTree.get(core.core, rootIndex), before)
+})
+
+test('recover - core is usable after fully remote proof', async (t) => {
+  const core = await create(t)
+
+  for (let i = 0; i < 8; i++) await core.append('i' + i)
+
+  const [rootIndex] = flat.fullRoots(2 * 8)
+  const p = await core.generateRemoteProofForTreeNode(rootIndex)
+
+  t.ok(await core.recoverFromRemoteProof(p))
+  t.absent(core.core._repairMode)
+  t.absent(core.core.replicator.pushOnly)
+
+  await t.execution(core.append('more'))
+  t.is(core.length, 9)
 })
