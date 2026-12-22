@@ -406,7 +406,6 @@ test('tailContiguousLength - a persisted hint is cleared on open', async functio
   await a.ready()
   await a.append(['0', '1', '2', '3', '4', '5'])
 
-  // a hint as persisted by 11.43
   const tx = a.core.storage.write()
   tx.setHints({ contiguousLength: 6, tailContiguousLength: 6 })
   await tx.flush()
