@@ -275,7 +275,9 @@ partialStream.pipe(process.stdout)
 {
   byteOffset: 0, // Offset where to start from
   byteLength: core.byteLength - options.byteOffset, // How many bytes to read
-  prefetch: 32 // How many bytes to download at a time
+  prefetch: 32, // How many blocks to download ahead
+  wait: core.wait, // Whether to wait for blocks from peers, ends the stream at a missing block if false
+  timeout: core.timeout // How long to wait for blocks from peers
 }
 ```
 
