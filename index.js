@@ -1361,7 +1361,7 @@ class Hypercore extends EventEmitter {
 
     state.buffer = b4a.allocUnsafe(state.end)
 
-    if (enc) enc.encode(state, val)
+    if (enc && !b4a.isBuffer(val)) enc.encode(state, val)
     else state.buffer.set(val, state.start)
 
     return state.buffer
