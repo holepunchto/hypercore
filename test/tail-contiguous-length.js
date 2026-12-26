@@ -17,8 +17,15 @@ function trackScans(core) {
   return scans
 }
 
+async function tailHint(core) {
+  const [info] = await core.core.db.getInfos([core.discoveryKey])
+  return info.hints ? info.hints.tailContiguousLength : null
+}
+
 test('tailContiguousLength - repeated reads and sessions reuse the first scan', async function (t) {
   const core = await create(t)
+
+  t.is(await tailHint(core), 0, 'a fresh core persists a zero tail hint')
 
   await core.append(['a', 'b', 'c', 'd', 'e'])
 
@@ -40,6 +47,10 @@ test('tailContiguousLength - repeated reads and sessions reuse the first scan', 
   t.is(snap.tailContiguousLength, 5)
   t.is(scans.length, 1, 'sessions share the core cache')
 
+  await named.append('f')
+  await core.commit(named, { treeLength: core.length })
+  t.is(await tailHint(core), 6, 'named commits persist the overwritten tail')
+
   await named.close()
   await snap.close()
 })
@@ -49,9 +60,11 @@ test('tailContiguousLength - downloads only scan before the written tail', async
   await a.append(['0', '1', '2', '3', '4', '5', '6', '7'])
 
   const b = await create(t, a.key)
+  t.is(await tailHint(b), 0, 'a fresh key-only replica persists a zero tail hint')
   replicate(a, b, t)
 
   await b.download({ start: 5, end: 8 }).done()
+  t.is(await tailHint(b), 3, 'a sparse downloaded tail is persisted')
 
   const scans = trackScans(b)
   t.is(b.tailContiguousLength, 3)
@@ -100,6 +113,7 @@ test('tailContiguousLength - a missing head retains the known tail across growth
   await b.download({ start: 0, end: 5 }).done()
 
   t.is(b.tailContiguousLength, 5)
+  t.is(await tailHint(b), 5, 'a full downloaded tail is persisted')
 
   const scans = trackScans(b)
 
@@ -109,6 +123,7 @@ test('tailContiguousLength - a missing head retains the known tail across growth
 
   t.is(b.length, 6)
   t.is(b.tailContiguousLength, 0)
+  t.is(await tailHint(b), 0, 'a missing grown head clears the stored tail')
   t.is(scans.length, 0, 'a missing newest block does not rescan the retained tail')
 
   const downloads = []
@@ -117,6 +132,7 @@ test('tailContiguousLength - a missing head retains the known tail across growth
 
   t.alike(downloads, [[5, 6]])
   t.is(b.tailContiguousLength, 6, 'the downloaded head extends the retained run')
+  t.is(await tailHint(b), 6, 'the downloaded head tail is persisted')
   t.is(scans.length, 0, 'the retained tail suffix is not rescanned')
 })
 
@@ -146,12 +162,14 @@ test('tailContiguousLength - descending head downloads close the gap once', asyn
 
   await b.get(7)
   t.is(b.tailContiguousLength, 1)
+  t.is(await tailHint(b), 1)
 
   await b.get(6)
   t.is(b.tailContiguousLength, 2)
 
   await b.get(5)
   t.is(b.tailContiguousLength, 8)
+  t.is(await tailHint(b), 8, 'descending head downloads persist the joined tail')
 
   t.alike(downloads, [
     [7, 1],
@@ -261,9 +279,11 @@ test('tailContiguousLength - shrinking reorg crops replaced blocks without a res
   const scans = trackScans(b)
   t.is(b.tailContiguousLength, 0, 'replaced blocks below the new length no longer count')
   t.is(scans.length, 0, 'cropping the cached tail is enough, no rescan')
+  t.is(await tailHint(b), 0, 'the cleared reorg tail is persisted')
 
   await b.download({ start: 3, end: 6 }).done()
   t.is(b.tailContiguousLength, 6, 'downloading the replaced blocks restores the tail')
+  t.is(await tailHint(b), 6)
 })
 
 test('tailContiguousLength - truncation keeps the retained prefix cached without a rescan', async function (t) {
@@ -378,6 +398,35 @@ test('tailContiguousLength - atomic commits keep the shared default semantics', 
   t.is(core.tailContiguousLength, 4)
 
   await atomic2.close()
+
+  await core.append(['g'])
+
+  const atom3 = core.state.storage.createAtom()
+  const atomic3 = core.session({ atom: atom3 })
+
+  await atomic3.clear(3)
+  await atomic3.append(['h'])
+  t.is(await tailHint(core), 5, 'a staged clear and append stay private')
+
+  const clearAppendTails = []
+  core.once('append', () => clearAppendTails.push(core.tailContiguousLength))
+
+  await atom3.flush()
+  t.alike(clearAppendTails, [2], 'the append event sees the committed clear hole')
+  t.is(await tailHint(core), 2, 'the committed clear hole is persisted with the append')
+  t.is(core.tailContiguousLength, 2, 'parent bits reflect the committed clear hole')
+  t.is(core.contiguousLength, 3, 'the cleared prefix keeps three contiguous blocks')
+
+  await core.truncate(4)
+  t.is(await tailHint(core), 0, 'truncating across the cleared hole clears the tail')
+  t.is(core.tailContiguousLength, 0)
+
+  await core.append(['i'])
+  await atom3.flush()
+  const [info] = await core.core.db.getInfos([core.discoveryKey])
+  t.is(info.head.length, 5, 'an empty atomic flush keeps the committed head')
+  t.is(info.hints.tailContiguousLength, 1, 'an empty atomic flush keeps the committed tail')
+  await atomic3.close()
 })
 
 test('tailContiguousLength - a reopened sparse core scans once then reuses', async function (t) {
@@ -399,26 +448,29 @@ test('tailContiguousLength - a reopened sparse core scans once then reuses', asy
   t.alike(scans, [{ method: 'lastUnset', position: 5 }])
 })
 
-test('tailContiguousLength - a persisted hint is cleared on open', async function (t) {
+test('tailContiguousLength - persisted hint follows writes and reopen', async function (t) {
   const createCore = await createStored(t)
 
   const a = await createCore()
   await a.ready()
-  await a.append(['0', '1', '2', '3', '4', '5'])
+  await a.append(['a', 'b', 'c', 'd', 'e'])
+  t.is(await tailHint(a), 5)
 
-  const tx = a.core.storage.write()
-  tx.setHints({ contiguousLength: 6, tailContiguousLength: 6 })
-  await tx.flush()
+  await a.clear(3)
+  t.is(await tailHint(a), 1)
+
+  await a.append(['f'])
+  t.is(await tailHint(a), 2)
+  t.is(a.contiguousLength, 3, 'the prefix stays three blocks')
+
+  await a.truncate(3)
+  t.is(await tailHint(a), 3)
   await a.close()
 
   const b = await createCore()
   await b.ready()
   t.teardown(() => b.close())
 
-  const rx = b.core.storage.read()
-  const [hints] = await Promise.all([rx.getHints(), rx.tryFlush()])
-
-  t.is(hints.tailContiguousLength, 0)
-  t.is(hints.contiguousLength, 6)
-  t.is(b.tailContiguousLength, 6)
+  t.is(await tailHint(b), 3, 'the persisted hint survives reopen')
+  t.is(b.tailContiguousLength, 3)
 })
