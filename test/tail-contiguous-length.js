@@ -17,12 +17,22 @@ function trackScans(core) {
   return scans
 }
 
+async function storedTail(core) {
+  const [info] = await core.core.db.getInfos([core.discoveryKey])
+  return info.hints.tailContiguousLength
+}
+
+async function waitForWrites(core) {
+  await core.state.mutex.lock()
+  core.state.mutex.unlock()
+}
+
 test('tailContiguousLength - repeated reads and sessions reuse the first scan', async function (t) {
   const core = await create(t)
 
-  await core.append(['a', 'b', 'c', 'd', 'e'])
-
   const scans = trackScans(core)
+
+  await core.append(['a', 'b', 'c', 'd', 'e'])
 
   t.is(core.tailContiguousLength, 5)
   t.alike(scans, [{ method: 'lastUnset', position: 4 }])
@@ -53,9 +63,11 @@ test('tailContiguousLength - downloads only scan before the written tail', async
 
   await b.download({ start: 5, end: 8 }).done()
 
+  t.is(await storedTail(b), 3, 'the sparse download stores its tail')
+
   const scans = trackScans(b)
   t.is(b.tailContiguousLength, 3)
-  t.alike(scans, [{ method: 'lastUnset', position: 7 }])
+  t.alike(scans, [], 'the persisted write already scanned the downloaded tail')
 
   const downloads = []
   b.on('download', (index) => downloads.push([index, b.tailContiguousLength]))
@@ -71,7 +83,7 @@ test('tailContiguousLength - downloads only scan before the written tail', async
     'real earlier blocks downloaded'
   )
   t.is(b.tailContiguousLength, 3, 'an unrelated earlier download leaves the tail cached')
-  t.is(scans.length, 1, 'unrelated earlier blocks do not scan the known tail')
+  t.is(scans.length, 0, 'unrelated earlier blocks do not scan the known tail')
 
   await b.get(3)
   await b.get(4)
@@ -83,9 +95,10 @@ test('tailContiguousLength - downloads only scan before the written tail', async
     ],
     'real boundary blocks downloaded'
   )
+  t.is(await storedTail(b), 7, 'the boundary download updates the stored tail')
   t.is(b.tailContiguousLength, 7, 'the tail now reaches block 1, block 0 is still missing')
   t.alike(
-    scans.slice(1),
+    scans,
     [{ method: 'lastUnset', position: 3 }],
     'only the join at the cached boundary scans'
   )
@@ -99,6 +112,7 @@ test('tailContiguousLength - a missing head retains the known tail across growth
   replicate(a, b, t)
   await b.download({ start: 0, end: 5 }).done()
 
+  t.is(await storedTail(b), 5, 'the full download stores its tail')
   t.is(b.tailContiguousLength, 5)
 
   const scans = trackScans(b)
@@ -106,8 +120,10 @@ test('tailContiguousLength - a missing head retains the known tail across growth
   const appended = once(b, 'append')
   await a.append('5')
   await appended
+  await waitForWrites(b)
 
   t.is(b.length, 6)
+  t.is(await storedTail(b), 0, 'head-only growth stores an empty tail')
   t.is(b.tailContiguousLength, 0)
   t.is(scans.length, 0, 'a missing newest block does not rescan the retained tail')
 
@@ -115,6 +131,7 @@ test('tailContiguousLength - a missing head retains the known tail across growth
   b.on('download', (index) => downloads.push([index, b.tailContiguousLength]))
   await b.get(5)
 
+  t.is(await storedTail(b), 6, 'fetching the last block stores the extended tail')
   t.alike(downloads, [[5, 6]])
   t.is(b.tailContiguousLength, 6, 'the downloaded head extends the retained run')
   t.is(scans.length, 0, 'the retained tail suffix is not rescanned')
@@ -302,13 +319,13 @@ test('tailContiguousLength - truncation before the cached start rediscovers the 
   t.is(b.tailContiguousLength, 4)
 
   const truncated = new Promise((resolve) => b.once('truncate', resolve))
+  const scans = trackScans(b)
   await a.truncate(4)
   await truncated
 
   t.is(b.length, 4)
   t.is(b.fork, a.fork)
 
-  const scans = trackScans(b)
   t.is(b.tailContiguousLength, 4, 'the getter rebuilds from the earlier present run')
   t.alike(scans, [{ method: 'lastUnset', position: 3 }])
 })
@@ -399,26 +416,58 @@ test('tailContiguousLength - a reopened sparse core scans once then reuses', asy
   t.alike(scans, [{ method: 'lastUnset', position: 5 }])
 })
 
-test('tailContiguousLength - a persisted hint is cleared on open', async function (t) {
+test('tailContiguousLength - persists the tail hint across operations and reopen', async function (t) {
   const createCore = await createStored(t)
 
   const a = await createCore()
   await a.ready()
-  await a.append(['0', '1', '2', '3', '4', '5'])
+  await a.append(['0', '1', '2', '3', '4'])
 
-  const tx = a.core.storage.write()
-  tx.setHints({ contiguousLength: 6, tailContiguousLength: 6 })
-  await tx.flush()
+  t.is(await storedTail(a), 5, 'append stores the contiguous tail')
+
+  await a.clear(3)
+  t.is(await storedTail(a), 1, 'clearing a hole in the tail updates the hint')
+
+  await a.append(['5'])
+  t.is(a.contiguousLength, 3, 'the prefix stays at the cleared block')
+  t.is(await storedTail(a), 2, 'a sparse append stores the extended tail')
+
+  await a.truncate(3)
+  t.is(await storedTail(a), 3, 'truncation stores the retained prefix')
+
   await a.close()
 
   const b = await createCore()
   await b.ready()
   t.teardown(() => b.close())
 
-  const rx = b.core.storage.read()
-  const [hints] = await Promise.all([rx.getHints(), rx.tryFlush()])
+  t.is(await storedTail(b), 3, 'reopening preserves the stored tail')
+  t.is(b.tailContiguousLength, 3, 'the live tail matches after reopen')
+})
 
-  t.is(hints.tailContiguousLength, 0)
-  t.is(hints.contiguousLength, 6)
-  t.is(b.tailContiguousLength, 6)
+test('tailContiguousLength - same-key overwrite resets the stored tail', async function (t) {
+  const createCore = await createStored(t)
+
+  const a = await createCore()
+  await a.ready()
+  await a.append(['0', '1', '2', '3', '4'])
+  t.is(await storedTail(a), 5)
+  const key = a.key
+  await a.close()
+
+  const b = await createCore(key, { overwrite: true })
+  await b.ready()
+  t.teardown(() => b.close())
+
+  t.is(b.length, 0, 'the overwritten core is empty')
+  t.is(await storedTail(b), 0, 'same-key overwrite resets the stored tail')
+})
+
+test('tailContiguousLength - fresh cores store a zero hint', async function (t) {
+  const writer = await create(t)
+  t.is(await storedTail(writer), 0, 'a fresh writer stores a zero hint')
+
+  const replica = await create(t, writer.key, { compat: false })
+  t.is(replica.manifest, null, 'the replica has no manifest')
+  t.is(await storedTail(replica), 0, 'a fresh key-only replica stores a zero hint')
 })
