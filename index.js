@@ -958,7 +958,7 @@ class Hypercore extends EventEmitter {
     if (start >= end) return cleared
     if (start >= this.length) return cleared
 
-    await this.state.clear(start, end, cleared)
+    await this.state.clear(start, end, cleared, opts?.keepTree === true)
 
     return cleared
   }
