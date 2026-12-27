@@ -253,10 +253,13 @@ test('core - audit bitfield repair invalidates the tail cache', async function (
   tx.deleteBlock(3)
   await tx.flush()
 
+  t.is(await storedTail(core), 4, 'the stale tail is stored before the repair')
+
   const stats = await core.audit({ tree: false, blocks: false, bitfield: true })
 
   t.is(stats.droppedBits, 1)
   t.is(core.tailContiguousLength, 0)
+  t.is(await storedTail(core), 0, 'the bitfield repair persists the corrected tail')
 })
 
 test('core - prologue copy invalidates the tail cache', async function (t) {
@@ -276,9 +279,11 @@ test('core - prologue copy invalidates the tail cache', async function (t) {
   t.ok(await dst.verify(proof))
   t.is(dst.state.length, 2)
   t.is(dst.tailContiguousLength, 0, 'the upgraded head has no blocks yet')
+  t.is(await storedTail(dst), 0, 'the upgraded head stores an empty tail')
 
   await dst.copyPrologue(src.state)
   t.is(dst.tailContiguousLength, 2, 'copied prologue bits invalidate the empty tail')
+  t.is(await storedTail(dst), 2, 'the copied prologue persists the tail')
 })
 
 test('core - clone', async function (t) {
@@ -528,4 +533,9 @@ function getCoreHead(storage) {
   const p = b.getHead()
   b.tryFlush()
   return p
+}
+
+async function storedTail(core) {
+  const [info] = await core.db.getInfos([core.discoveryKey])
+  return info.hints.tailContiguousLength
 }

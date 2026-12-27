@@ -375,7 +375,9 @@ test('tailContiguousLength - atomic commits keep the shared default semantics', 
   const truncateTails = []
   core.once('truncate', () => truncateTails.push(core.tailContiguousLength))
 
+  t.is(await storedTail(core), 5, 'the draft truncate leaves the stored tail')
   await atom.flush()
+  t.is(await storedTail(core), 3, 'the atomic truncate stores the committed tail')
   t.alike(truncateTails, [3], 'the truncate event sees the committed tail')
   t.is(core.tailContiguousLength, 3)
 
@@ -390,20 +392,26 @@ test('tailContiguousLength - atomic commits keep the shared default semantics', 
   const appendTails = []
   core.once('append', () => appendTails.push(core.tailContiguousLength))
 
+  t.is(await storedTail(core), 3, 'the draft append leaves the stored tail')
   await atom2.flush()
+  t.is(await storedTail(core), 4, 'the atomic append stores the committed tail')
   t.alike(appendTails, [4], 'the append event sees the committed tail')
   t.is(core.tailContiguousLength, 4)
 
   await atomic2.close()
 })
 
-test('tailContiguousLength - a reopened sparse core scans once then reuses', async function (t) {
+test('tailContiguousLength - a reopened sparse core scans on open then reuses', async function (t) {
   const createCore = await createStored(t)
 
   const a = await createCore()
   await a.ready()
   await a.append(['0', '1', '2', '3', '4', '5'])
   await a.clear(1)
+
+  const tx = a.core.storage.write()
+  tx.setHints({ ...a.core.header.hints, tailContiguousLength: 0 })
+  await tx.flush()
   await a.close()
 
   const b = await createCore()
@@ -412,8 +420,9 @@ test('tailContiguousLength - a reopened sparse core scans once then reuses', asy
 
   const scans = trackScans(b)
 
+  t.is(await storedTail(b), 4, 'reopen corrects the persisted tail before the live getter')
   t.is(b.tailContiguousLength, 4)
-  t.alike(scans, [{ method: 'lastUnset', position: 5 }])
+  t.alike(scans, [], 'the reopen scan primes the cache')
 })
 
 test('tailContiguousLength - persists the tail hint across operations and reopen', async function (t) {
