@@ -3824,3 +3824,49 @@ test('block resolved while processing is not leaked in other peers wants', async
 })
 
 function noop() {}
+
+test('fork requests are cleaned up when no peer is on that fork', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b'])
+
+  const b = await create(t, a.key)
+  const streams = replicate(a, b, t)
+
+  await b.get(1)
+
+  const peer = b.replicator.peers[0]
+
+  for (let i = 1; i <= 10; i++) {
+    await peer._handleData({
+      request: 0,
+      fork: i,
+      block: null,
+      hash: null,
+      seek: null,
+      upgrade: null,
+      manifest: null
+    })
+  }
+
+  t.is(b.replicator._reorgs.length, 0)
+
+  for (let i = 11; i <= 20; i++) {
+    await peer.onsync({
+      fork: i,
+      length: 2,
+      remoteLength: 2,
+      canUpgrade: true,
+      uploading: true,
+      downloading: true,
+      hasManifest: true,
+      allowPush: false
+    })
+  }
+
+  t.is(b.replicator._reorgs.length, 1)
+  t.is(b.replicator._reorgs[0].fork, 20)
+
+  await unreplicate(streams)
+
+  t.is(b.replicator._reorgs.length, 0)
+})

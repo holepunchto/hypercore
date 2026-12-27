@@ -884,6 +884,79 @@ test('reopen a tree', async (t) => {
   )
 })
 
+test('verify checks node size against the stored node', async function (t) {
+  const { session } = await create(t, 4)
+
+  const node = await MerkleTree.get(session, 1)
+
+  const hash = {
+    fork: 0,
+    block: null,
+    hash: { index: 1, nodes: [{ index: 1, hash: node.hash, size: node.size + 1 }] },
+    seek: null,
+    upgrade: null
+  }
+
+  const seek = {
+    fork: 0,
+    block: null,
+    hash: null,
+    seek: { bytes: 1, nodes: [{ index: 1, hash: node.hash, size: node.size + 1 }] },
+    upgrade: null
+  }
+
+  await t.exception(MerkleTree.verify(session, hash))
+  await t.exception(MerkleTree.verify(session, seek))
+
+  hash.hash.nodes[0].size = node.size
+  seek.seek.nodes[0].size = node.size
+
+  await t.execution(MerkleTree.verify(session, hash))
+  await t.execution(MerkleTree.verify(session, seek))
+
+  t.alike(await MerkleTree.get(session, 1), node)
+})
+
+test('reorg update checks node size against the diff', async function (t) {
+  const local = await create(t, 8)
+  const remote = await create(t, 4)
+
+  const b = new MerkleTreeBatch(remote.session)
+  for (let i = 0; i < 4; i++) b.append(b4a.from('fork' + i))
+  await flushBatch(remote.session, b)
+
+  const rx = remote.storage.read()
+  const proof = await MerkleTree.proof(remote.session, rx, {
+    upgrade: { start: 0, length: remote.session.length }
+  })
+  rx.tryFlush()
+
+  const r = await MerkleTree.reorg(
+    local.session,
+    await proof.settle(),
+    new ReorgBatch(local.session)
+  )
+  t.absent(r.finished)
+
+  const { index, hash, size } = r.diff
+  const update = {
+    fork: 0,
+    block: null,
+    hash: { index, nodes: [{ index, hash, size: size + 1 }] },
+    seek: null,
+    upgrade: null
+  }
+
+  const nodes = r.nodes.length
+
+  await r.update(update)
+  t.is(r.nodes.length, nodes)
+
+  update.hash.nodes[0].size = size
+  await r.update(update)
+  t.alike(r.nodes[r.nodes.length - 1], { index, hash, size })
+})
+
 async function audit(core) {
   const flat = require('flat-tree')
   const expectedRoots = flat.fullRoots(core.session.length * 2)

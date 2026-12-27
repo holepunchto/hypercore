@@ -103,6 +103,29 @@ test('local want - destroy()', (t) => {
   t.is(localWant.add(index, makeHandler(t, handlers)), null, 'add returns null when destroyed')
 })
 
+test('local want - destroy() detaches any-range handles', (t) => {
+  const localWant = new LocalWants({})
+  const removed = []
+  const handler = {
+    addWant() {},
+    removeWant(w) {
+      removed.push(w)
+    }
+  }
+
+  const added = localWant.addAnyRange(32, 8, handler)
+  t.ok(added)
+  t.is(localWant.any.length, 1)
+
+  localWant.destroy()
+
+  t.is(removed.length, 1, 'any-range handle is detached')
+  t.is(removed[0].start, 32)
+  t.is(removed[0].length, 8)
+  t.is(localWant.any, null, 'any ranges are dropped')
+  t.is(localWant.addAnyRange(32, 8, handler), null, 'addAnyRange returns null when destroyed')
+})
+
 test('remote want - add()', (t) => {
   const remoteWants = new RemoteWants()
 
