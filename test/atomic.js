@@ -561,3 +561,53 @@ test('atomic - flush keeps a fork the parent got meanwhile', async function (t) 
 
   await core.close()
 })
+
+test('atomic - flush does not revert an append in flight on the parent', async function (t) {
+  const open = await createStored(t)
+  let core = await open()
+  await core.append(['a', 'b'])
+
+  const atom = core.state.storage.createAtom()
+  const atomic = core.session({ atom })
+  await atomic.ready()
+
+  const flush = core.state.flush
+  let flushing = null
+  core.state.flush = function () {
+    const flushed = flush.call(this)
+    if (flushing === null) flushing = atom.flush()
+    return flushed
+  }
+
+  await core.append('c')
+  await flushing
+  t.is(core.length, 3, 'not reverted in memory')
+
+  await atomic.close()
+  await core.close()
+
+  core = await open()
+  await core.ready()
+  t.is(core.length, 3, 'not reverted on disk')
+
+  await core.close()
+})
+
+test('atomic - flush keeps an append whose postappend throws', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b'])
+
+  const atom = core.state.storage.createAtom()
+  const atomic = core.session({ atom })
+  await atomic.ready()
+
+  const postappend = () => Promise.reject(new Error('postappend'))
+
+  await t.exception(atomic.append('c', { postappend }), /postappend/)
+  await atom.flush()
+
+  t.is(atomic.length, 3)
+  t.is(core.length, 3)
+
+  await atomic.close()
+})
