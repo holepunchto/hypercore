@@ -448,6 +448,24 @@ test('core - copyPrologue many', async function (t) {
   t.alike(await getBlock(copy4, 1), b4a.from('b'))
 })
 
+test('core - copyPrologue bitfield is persisted', async function (t) {
+  // a bitfield page covers 32768 blocks
+  for (const length of [100, 32768, 32769, 65537]) {
+    const { core } = await create(t)
+    await core.state.append(new Array(length).fill(b4a.from('a')))
+
+    const manifest = { prologue: { hash: core.state.hash(), length: core.state.length } }
+    const { core: copy, reopen } = await create(t, { manifest })
+
+    await copy.copyPrologue(core.state)
+    t.is(copy.bitfield.findFirst(false, 0), length, length + ' blocks before reopen')
+
+    const reopened = await reopen()
+    t.is(reopened.bitfield.findFirst(false, 0), length, length + ' blocks after reopen')
+    t.is(reopened.header.hints.contiguousLength, length, 'contiguous length after reopen')
+  }
+})
+
 test('core - an empty non writable core signals downloading', async function (t) {
   const keyPair = crypto.keyPair()
 
