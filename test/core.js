@@ -195,7 +195,7 @@ test('core - verify', async function (t) {
   const { core } = await create(t)
   const { core: clone } = await create(t, { keyPair: { publicKey: core.header.keyPair.publicKey } })
 
-  t.is(clone.header.keyPair.publicKey, core.header.keyPair.publicKey)
+  t.is(clone.header.keyPair, null)
 
   await core.state.append([b4a.from('a'), b4a.from('b')])
 
@@ -221,7 +221,7 @@ test('core - verify parallel upgrades', async function (t) {
   const { core } = await create(t)
   const { core: clone } = await create(t, { keyPair: { publicKey: core.header.keyPair.publicKey } })
 
-  t.is(clone.header.keyPair.publicKey, core.header.keyPair.publicKey)
+  t.is(clone.header.keyPair, null)
 
   await core.state.append([b4a.from('a'), b4a.from('b'), b4a.from('c'), b4a.from('d')])
 
