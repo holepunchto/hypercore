@@ -260,3 +260,67 @@ test('weak sessions cannot make strong sessions', async (t) => {
 })
 
 function noop() {}
+
+test('sessions - createRequest resolves from the outside', async function (t) {
+  const core = await create(t)
+
+  const req = core.createRequest({ oncancel: () => t.fail('should not cancel') })
+  t.is(core.activeRequests.length, 1)
+
+  req.resolve('hello')
+  t.is(await req.promise, 'hello')
+  t.is(core.activeRequests.length, 0)
+
+  const failing = core.createRequest()
+  failing.reject(new Error('nope'))
+  await t.exception(failing.promise, /nope/)
+  t.is(core.activeRequests.length, 0)
+})
+
+test('sessions - createRequest is cancelled when the session closes', async function (t) {
+  t.plan(5)
+
+  const core = await create(t)
+  const session = core.session()
+  await session.ready()
+
+  const other = core.createRequest()
+
+  const req = session.createRequest({
+    oncancel(err) {
+      t.is(err.code, 'REQUEST_CANCELLED')
+    }
+  })
+
+  const p = req.promise.catch((err) => err)
+  await session.close()
+
+  t.is((await p).code, 'REQUEST_CANCELLED')
+  t.is(core.activeRequests.length, 1, 'other session is untouched')
+
+  req.resolve('too late')
+
+  other.resolve(true)
+  t.ok(await other.promise)
+
+  t.exception(() => session.createRequest(), /closed session/)
+})
+
+test('sessions - createRequest timeout', async function (t) {
+  t.plan(2)
+
+  const core = await create(t)
+
+  const req = core.createRequest({
+    timeout: 10,
+    oncancel(err) {
+      t.is(err.code, 'REQUEST_TIMEOUT')
+    }
+  })
+
+  try {
+    await req.promise
+  } catch (err) {
+    t.is(err.code, 'REQUEST_TIMEOUT')
+  }
+})

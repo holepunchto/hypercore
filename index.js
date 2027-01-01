@@ -815,6 +815,24 @@ class Hypercore extends EventEmitter {
     return true
   }
 
+  createRequest(opts) {
+    if (this.closing !== null) {
+      throw SESSION_CLOSED('cannot create a request on a closed session', this.discoveryKey)
+    }
+    if (this.opened === false) throw ASSERTION('session must be opened', this.discoveryKey)
+
+    const activeRequests = (opts && opts.activeRequests) || this.activeRequests
+    if (isRequestsDestroyed(activeRequests)) throw REQUEST_CANCELLED()
+
+    const oncancel = (opts && opts.oncancel) || null
+    const req = this.core.replicator.addExternal(activeRequests, oncancel)
+
+    const timeout = opts && opts.timeout !== undefined ? opts.timeout : this.timeout
+    if (timeout) req.setTimeout(req.ref, timeout)
+
+    return req
+  }
+
   async seek(bytes, opts) {
     if (this.opened === false) await this.opening
     if (!isValidIndex(bytes)) throw ASSERTION('seek is invalid', this.discoveryKey)
