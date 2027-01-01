@@ -1,7 +1,7 @@
 const test = require('brittle')
 const b4a = require('b4a')
 const CoreStorage = require('hypercore-storage')
-const { create, createStorage, replicate, eventFlush } = require('./helpers')
+const { create, createStorage, replicate, unreplicate, eventFlush } = require('./helpers')
 
 const Hypercore = require('../')
 
@@ -40,6 +40,49 @@ test('clear + replication', async function (t) {
 
   await a.close()
   await b.close()
+})
+
+test('clear with keepTree lets an offline peer upgrade across cleared blocks', async function (t) {
+  const a = await create(t)
+  const b = await create(t, a.key)
+  const blocks = Array.from({ length: 20 }, (_, i) => 'block ' + i)
+
+  await a.append(blocks.slice(0, 5))
+  const streams = replicate(a, b, t, { teardown: false })
+  await b.download({ start: 0, end: 5 }).done()
+  await unreplicate(streams)
+
+  await a.append(blocks.slice(5))
+  await a.clear(0, 10, { keepTree: true })
+
+  t.is(a.contiguousLength, 0)
+  t.absent(await a.get(5, { wait: false }), 'the payload was deleted')
+  t.is(b.length, 5)
+
+  replicate(a, b, t)
+  t.alike(await b.get(19, { timeout: 5000 }), b4a.from('block 19'))
+  t.is(b.length, 20)
+  t.absent(await b.has(5), 'upgrading did not require the missing block')
+})
+
+test('clear keeps tree nodes only when requested', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c', 'd'])
+
+  await a.clear(0)
+  await a.clear(1, { keepTree: true })
+  t.absent(await a.has(1))
+
+  const rx = a.core.storage.read()
+  const retained = rx.getTreeNode(0)
+  rx.tryFlush()
+  t.ok(await retained, 'retained the cleared sibling pair')
+
+  await a.clear(0, 2)
+  const next = a.core.storage.read()
+  const pruned = next.getTreeNode(0)
+  next.tryFlush()
+  t.absent(await pruned, 'a later default clear still prunes the pair')
 })
 
 test('clear + replication, remaining blocks can still be served', async function (t) {

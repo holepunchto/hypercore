@@ -313,9 +313,16 @@ The core will also gossip to peers it is connected to, that is no longer has the
 
 ```js
 {
+  keepTree: false, // Retain tree nodes when deleting blocks
   diff: false // Returned `cleared` bytes object is null unless you enable this
 }
 ```
+
+By default, clearing blocks also prunes tree nodes that no remaining local block needs.
+If a peer may reconnect with a length inside the cleared range, use
+`await core.clear(0, 10, { keepTree: true })` to keep the nodes needed to upgrade it.
+This uses more disk space. The blocks themselves are still deleted. This option only
+applies to this call and cannot restore nodes pruned by an earlier clear.
 
 #### `await core.truncate(newLength, [options])`
 
