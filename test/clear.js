@@ -181,15 +181,53 @@ test('clear blocks with diff option', async function (t) {
   const cleared = await core.clear(1337)
   t.is(cleared, null)
 
-  // todo: reenable bytes use api
+  const cleared2 = await core.clear(0, { diff: true })
+  t.is(cleared2.blocks, 1)
 
-  // const cleared2 = await core.clear(0, { diff: true })
-  // t.ok(cleared2.blocks > 0)
-
-  // const cleared3 = await core.clear(0, { diff: true })
-  // t.is(cleared3.blocks, 0)
+  const cleared3 = await core.clear(0, { diff: true })
+  t.is(cleared3.blocks, 0)
 
   await core.close()
+})
+
+test('clear diff skips blocks that are already cleared', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b', 'c', 'd', 'e'])
+
+  const first = await core.clear(1, 3, { diff: true })
+  t.is(first.blocks, 2, 'cleared both blocks in the range')
+
+  const second = await core.clear(0, 5, { diff: true })
+  t.is(second.blocks, 3, 'only counts the blocks still present')
+
+  const third = await core.clear(0, 5, { diff: true })
+  t.is(third.blocks, 0, 'nothing left to clear')
+})
+
+test('clear diff is clamped to the core length', async function (t) {
+  const core = await create(t)
+  await core.append(['a', 'b', 'c'])
+
+  const cleared = await core.clear(0, 1000, { diff: true })
+  t.is(cleared.blocks, 3, 'does not count blocks beyond the length')
+})
+
+test('clear blocks with diff option on a named session', async function (t) {
+  const core = await create(t)
+  const session = core.session({ name: 'named' })
+
+  await session.append(['a', 'b', 'c'])
+
+  const cleared = await session.clear(0, 2, { diff: true })
+  t.is(cleared.blocks, 2)
+
+  const again = await session.clear(0, 2, { diff: true })
+  t.is(again.blocks, 0)
+
+  const rest = await session.clear(0, 3, { diff: true })
+  t.is(rest.blocks, 1)
+
+  await session.close()
 })
 
 test('clear - no side effect from clearing unknown nodes', async function (t) {
