@@ -92,11 +92,15 @@ The manifest is metadata about authenticating a hypercore including things like 
   allowPatch: false,                // Whether the hypercore can be "patched" to change the signers
   quorum: (signers.length / 2) + 1, // How many signers needed to verify a block
   signers,                          // Array of signers for the core
-  prologue: null,                   // The tree hash and length of the core
+  prologue: null,                   // The tree hash and length of the core, { hash, length, namespace }
   linked: null,                     // Array of associated core keys. Only supported in versions >= 2
   userData: null                    // Arbitrary buffer for User Data integral to the core. Only supported in versions >= 2
 }
 ```
+
+Version 4 tags the hash and the signers with [cryptotag](https://github.com/holepunchto/cryptotag) algorithms, so signers are no longer limited to Ed25519. It is used by default when a signer has a `signature` other than `'ed25519'`.
+
+The `prologue` can carry an optional 32 byte `namespace`, used to derive keys for the core. Only supported in versions >= 4.
 
 The `linked` property in the manifest is used to reference other hypercores that are associated with the current core. For example in `autobase` the encryption view is loaded from the `linked` property in the system view core. Note, as with everything in the manifest, changing the `linked` property changes the core's `key`.
 
@@ -104,7 +108,7 @@ Signers are an array of objects with the following structure:
 
 ```
 {
-  signature: 'ed25519',               // The signature method
+  signature: 'ed25519',               // The signature method. Versions >= 4 also support 'mldsa44'
   namespace: caps.DEFAULT_NAMESPACE,  // A cryptographic namespace for the signature
   publicKey: Buffer                   // Signer's public key
 }

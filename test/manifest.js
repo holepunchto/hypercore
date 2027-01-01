@@ -2,10 +2,11 @@ const test = require('brittle')
 const crypto = require('hypercore-crypto')
 const b4a = require('b4a')
 const c = require('compact-encoding')
+const { ALGORITHMS, keyPair: taggedKeyPair } = require('cryptotag')
 
 const Hypercore = require('../')
 const Verifier = require('../lib/verifier')
-const { assemble, partialSignature, signableLength } = require('../lib/multisig')
+const { assemblev3, partialSignature, signableLength } = require('../lib/multisig')
 const { MerkleTree } = require('../lib/merkle-tree')
 const caps = require('../lib/caps')
 const enc = require('../lib/messages')
@@ -111,7 +112,7 @@ test('create verifier - single signer no sign', async function (t) {
 
   const batch = new AssertionTreeBatch(null, b4a.alloc(32, 1))
 
-  const signature = assemble([
+  const signature = assemblev3([
     {
       signer: 0,
       signature: crypto.sign(batch.signable(verifier.manifestHash), keyPair.secretKey),
@@ -185,19 +186,19 @@ test('create verifier - multi signer', async function (t) {
   const asig = crypto.sign(batch.signable(verifier.manifestHash), a.secretKey)
   const bsig = crypto.sign(batch.signable(verifier.manifestHash), b.secretKey)
 
-  const signature = assemble([
+  const signature = assemblev3([
     { signer: 0, signature: asig, patch: 0 },
     { signer: 1, signature: bsig, patch: 0 }
   ])
-  const badSignature = assemble([
+  const badSignature = assemblev3([
     { signer: 0, signature: asig, patch: 0 },
     { signer: 1, signature: asig, patch: 0 }
   ])
-  const secondBadSignature = assemble([
+  const secondBadSignature = assemblev3([
     { signer: 0, signature: asig, patch: 0 },
     { signer: 0, signature: asig, patch: 0 }
   ])
-  const thirdBadSignature = assemble([{ signer: 0, signature: asig, patch: 0 }])
+  const thirdBadSignature = assemblev3([{ signer: 0, signature: asig, patch: 0 }])
 
   t.ok(verifier.verify(batch, signature))
   t.absent(verifier.verify(batch, badSignature))
@@ -318,7 +319,7 @@ test('multisig - append', async function (t) {
   const proof = await partialSignature(batch, 0, len, sigBatch.length, sig)
   const proof2 = await partialSignature(batch, 1, len, sigBatch.length, sig2)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.execution(core.append(b4a.from('0'), { signature: multisig }))
 
@@ -383,7 +384,7 @@ test('multisig - batch failed', async function (t) {
   const proof = await partialSignature(batch, 0, len, sigBatch.length, sig)
   const proof2 = await partialSignature(batch, 1, len, sigBatch.length, sig2)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.exception(core.append(b4a.from('hello'), { signature: multisig }))
 
@@ -415,7 +416,7 @@ test('multisig - patches', async function (t) {
   const proof = await partialCoreSignature(core, signers[0], len)
   const proof2 = await partialCoreSignature(core, signers[1], len)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.execution(core.append(b4a.from('0'), { signature: multisig }))
 
@@ -472,7 +473,7 @@ test('multisig - batch append', async function (t) {
   const proof = await partialCoreSignature(core, signers[0], len)
   const proof2 = await partialCoreSignature(core, signers[1], len)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.execution(
     core.append([b4a.from('0'), b4a.from('1'), b4a.from('2'), b4a.from('3')], {
@@ -539,7 +540,7 @@ test('multisig - batch append with patches', async function (t) {
   const proof = await partialCoreSignature(core, signers[0], len)
   const proof2 = await partialCoreSignature(core, signers[1], len)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.execution(
     core.append([b4a.from('0'), b4a.from('1'), b4a.from('2'), b4a.from('3')], {
@@ -603,7 +604,7 @@ test('multisig - cannot divide batch', async function (t) {
   const proof = await partialCoreSignature(core, signers[0], len)
   const proof2 = await partialCoreSignature(core, signers[1], len)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.exception(
     core.append([b4a.from('0'), b4a.from('1')], {
@@ -638,7 +639,7 @@ test('multisig - multiple appends', async function (t) {
 
   t.is(len, 2)
 
-  multisig1 = assemble([
+  multisig1 = assemblev3([
     await partialCoreSignature(core, signers[0], len),
     await partialCoreSignature(core, signers[1], len)
   ])
@@ -650,7 +651,7 @@ test('multisig - multiple appends', async function (t) {
 
   t.is(len, 4)
 
-  multisig2 = assemble([
+  multisig2 = assemblev3([
     await partialCoreSignature(core, signers[0], len),
     await partialCoreSignature(core, signers[1], len)
   ])
@@ -716,7 +717,7 @@ test('multisig - persist to disk', async function (t) {
   const proof = await partialCoreSignature(core, signers[0], len)
   const proof2 = await partialCoreSignature(core, signers[1], len)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.execution(core.append(b4a.from('0'), { signature: multisig }))
 
@@ -787,12 +788,12 @@ test('multisig - overlapping appends', async function (t) {
 
   t.is(len, 3)
 
-  multisig1 = assemble([
+  multisig1 = assemblev3([
     await partialCoreSignature(core, signers[1], 2),
     await partialCoreSignature(core, signers[0], 2)
   ])
 
-  multisig2 = assemble([
+  multisig2 = assemblev3([
     await partialCoreSignature(core, signers[2], len),
     await partialCoreSignature(core, signers[0], len)
   ])
@@ -914,7 +915,7 @@ test('multisig - normal operating mode', async function (t) {
     return async (batch) => {
       const len = signableLength([w1.length, w2.length], 2)
 
-      return assemble([
+      return assemblev3([
         await partialCoreSignature(core, w1, len),
         await partialCoreSignature(core, w2, len)
       ])
@@ -946,7 +947,7 @@ test('multisig - large patches', { timeout: 120000 }, async function (t) {
   const proof = await partialCoreSignature(core, signers[0], len)
   const proof2 = await partialCoreSignature(core, signers[1], len)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await t.execution(core.append(b4a.from('0'), { signature: multisig }))
 
@@ -990,7 +991,7 @@ test('multisig - large patches', { timeout: 120000 }, async function (t) {
   const proof3 = await partialCoreSignature(core, signers[0], len)
   const proof4 = await partialCoreSignature(core, signers[1], len)
 
-  multisig = assemble([proof3, proof4])
+  multisig = assemblev3([proof3, proof4])
 
   const p2 = new Promise((resolve, reject) => {
     s1.on('error', reject)
@@ -1039,7 +1040,7 @@ test('multisig - prologue', async function (t) {
     const proof = await partialCoreSignature(core, signers[0], 1)
     const proof2 = await partialCoreSignature(core, signers[1], 1)
 
-    multisig = assemble([proof, proof2])
+    multisig = assemblev3([proof, proof2])
   }
 
   await t.execution(core.append(b4a.from('0'), { signature: multisig }))
@@ -1052,7 +1053,7 @@ test('multisig - prologue', async function (t) {
     const proof = await partialCoreSignature(core, signers[0], 2)
     const proof2 = await partialCoreSignature(core, signers[1], 2)
 
-    multisig = assemble([proof, proof2])
+    multisig = assemblev3([proof, proof2])
   }
 
   await core.append(b4a.from('1'), { signature: multisig })
@@ -1086,7 +1087,7 @@ test('multisig - prologue replicate', async function (t) {
   const proof = await partialCoreSignature(core, signers[0], 2)
   const proof2 = await partialCoreSignature(core, signers[1], 2)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   await core.append([b4a.from('0'), b4a.from('1')], { signature: multisig })
 
@@ -1198,7 +1199,7 @@ test('multisig - prologue morphs request', async function (t) {
   const proof2 = await partialCoreSignature(core, s0, 5)
   const proof3 = await partialCoreSignature(core, s1, 5)
 
-  multisig = assemble([proof2, proof3])
+  multisig = assemblev3([proof2, proof3])
 
   await core.append(b4a.from('4'), { signature: multisig })
 
@@ -1252,12 +1253,12 @@ test('multisig - append/truncate before prologue', async function (t) {
   const proof = await partialSignature(signers[0].core, 0, 2)
   const proof2 = await partialSignature(signers[1].core, 1, 2)
 
-  multisig = assemble([proof, proof2])
+  multisig = assemblev3([proof, proof2])
 
   const partialProof = await partialSignature(signers[0].core, 0, 1)
   const partialProof2 = await partialSignature(signers[1].core, 1, 1)
 
-  partialMultisig = assemble([partialProof, partialProof2])
+  partialMultisig = assemblev3([partialProof, partialProof2])
 
   await t.exception(core.append([b4a.from('0')], { signature: partialMultisig }))
   await t.execution(core.append([b4a.from('0'), b4a.from('1')], { signature: multisig }))
@@ -1339,7 +1340,7 @@ test('manifest encoding', (t) => {
   t.alike(reencode(manifest), manifest)
 
   // with prologue set
-  manifest.prologue = { hash: b4a.alloc(32, 3), length: 4 }
+  manifest.prologue = { hash: b4a.alloc(32, 3), length: 4, namespace: null }
   manifest.version = 1
 
   manifest.allowPatch = true
@@ -1373,7 +1374,7 @@ test('manifest encoding', (t) => {
   t.alike(reencode(manifest), manifest)
 
   // with prologue set
-  manifest.prologue = { hash: b4a.alloc(32, 3), length: 4 }
+  manifest.prologue = { hash: b4a.alloc(32, 3), length: 4, namespace: null }
   manifest.version = 1
 
   manifest.allowPatch = true
@@ -1399,7 +1400,7 @@ test('manifest encoding', (t) => {
   t.alike(reencode(manifest), manifest)
 
   // with prologue set
-  manifest.prologue = { hash: b4a.alloc(32, 3), length: 4 }
+  manifest.prologue = { hash: b4a.alloc(32, 3), length: 4, namespace: null }
   manifest.version = 1
 
   manifest.allowPatch = true
@@ -1425,7 +1426,32 @@ test('manifest encoding', (t) => {
   manifest.userData = null
   t.alike(reencode(manifest), manifest)
 
-  t.exception(() => reencode({ ...manifest, version: 4 }), /Unknown version/)
+  // version 4 tags the hash and the signers with cryptotag algorithms
+  manifest.version = 4
+  t.alike(reencode(manifest), manifest)
+  t.is(c.encode(enc.manifest, manifest)[1], ALGORITHMS.blake2b)
+
+  manifest.linked = [b4a.alloc(32, 4)]
+  manifest.userData = b4a.from([200])
+  manifest.prologue.namespace = b4a.alloc(32, 7)
+  manifest.signers.push({
+    signature: 'mldsa44',
+    namespace: b4a.alloc(32, 5),
+    publicKey: b4a.alloc(1312, 6)
+  })
+  t.alike(reencode(manifest), manifest)
+
+  t.exception(() => reencode({ ...manifest, version: 3 }))
+  t.exception(() => reencode({ ...manifest, hash: 'sha256' }), /Unknown enum/)
+  t.exception(() =>
+    reencode({ ...manifest, signers: [{ ...manifest.signers[0], signature: 'nope' }] })
+  )
+
+  t.exception(() => reencode({ ...manifest, version: 5 }), /Unsupported version/)
+
+  const unknownHash = c.encode(enc.manifest, manifest)
+  unknownHash[1] = 100
+  t.exception(() => c.decode(enc.manifest, unknownHash), /Unknown enum/)
 
   function reencode(m) {
     return c.decode(enc.manifest, c.encode(enc.manifest, m))
@@ -1777,6 +1803,143 @@ test('manifest - specifying quorum higher than signers length throws', async fun
       }),
     /BAD_ARGUMENT: Quorum/
   )
+})
+
+test('manifest v4 - verifier', function (t) {
+  for (const signature of ['ed25519', 'mldsa44']) {
+    const keyPair = taggedKeyPair(ALGORITHMS[signature])
+    const manifest = { version: 4, signers: [{ signature, publicKey: keyPair.publicKey }] }
+
+    const verifier = Verifier.fromManifest(manifest)
+    const batch = new AssertionTreeBatch(null, b4a.from('signable'))
+
+    t.is(verifier.version, 4)
+
+    const sig = verifier.sign(batch, keyPair)
+
+    t.ok(verifier.verify(batch, sig), signature)
+
+    batch._signable = b4a.from('other')
+    t.absent(verifier.verify(batch, sig), signature + ' with another signable')
+  }
+})
+
+test('manifest v4 - defaults and validation', function (t) {
+  const ed = taggedKeyPair(ALGORITHMS.ed25519)
+  const pq = taggedKeyPair(ALGORITHMS.mldsa44)
+
+  const manifest = Verifier.createManifest({
+    signers: [{ signature: 'mldsa44', publicKey: pq.publicKey }]
+  })
+
+  t.is(manifest.version, 4)
+  t.is(manifest.signers[0].signature, 'mldsa44')
+  t.alike(Verifier.decodeManifest(Verifier.encodeManifest(manifest)), manifest)
+
+  t.is(Verifier.createManifest({ signers: [{ publicKey: ed.publicKey }] }).version, 1)
+
+  t.exception(
+    () =>
+      Verifier.createManifest({
+        version: 2,
+        signers: [{ signature: 'mldsa44', publicKey: pq.publicKey }]
+      }),
+    /BAD_ARGUMENT: Only Ed25519/
+  )
+
+  t.exception(
+    () => Verifier.createManifest({ signers: [{ signature: 'mldsa44', publicKey: ed.publicKey }] }),
+    /BAD_ARGUMENT: Invalid public key/
+  )
+
+  t.exception(
+    () =>
+      Verifier.createManifest({
+        version: 4,
+        signers: [{ signature: 'x25519', publicKey: ed.publicKey }]
+      }),
+    /BAD_ARGUMENT: Unsupported signature/
+  )
+})
+
+test('manifest v4 - single signer core', async function (t) {
+  const keyPair = taggedKeyPair(ALGORITHMS.ed25519)
+  const manifest = { version: 4, signers: [{ publicKey: keyPair.publicKey }] }
+
+  const core = await create(t, { manifest, keyPair })
+
+  t.is(core.manifest.version, 4)
+  t.alike(core.key, Hypercore.key(manifest))
+  t.ok(core.writable)
+
+  await core.append(b4a.from('hello'))
+  await core.append(b4a.from('world'))
+  await core.truncate(1)
+
+  const clone = await create(t, core.key)
+
+  replicate(core, clone, t)
+
+  t.alike(await clone.get(0), b4a.from('hello'))
+  t.is(clone.fork, 1)
+  t.alike(clone.manifest, core.manifest)
+})
+
+test('manifest v4 - mldsa44 core', async function (t) {
+  const keyPair = taggedKeyPair(ALGORITHMS.mldsa44)
+  const manifest = { signers: [{ signature: 'mldsa44', publicKey: keyPair.publicKey }] }
+
+  const core = await create(t, { manifest, keyPair })
+
+  t.is(core.manifest.version, 4)
+  t.ok(core.writable)
+
+  await core.append(b4a.from('hello'))
+
+  const clone = await create(t, core.key)
+
+  replicate(core, clone, t)
+
+  t.alike(await clone.get(0), b4a.from('hello'))
+  t.alike(clone.manifest, core.manifest)
+})
+
+test('manifest v4 - multisig', async function (t) {
+  const signers = []
+  for (let i = 0; i < 3; i++) signers.push(await create(t, { compat: false }))
+
+  const manifest = { ...createMultiManifest(signers), version: 4 }
+  const core = await create(t, { manifest })
+
+  t.is(core.manifest.version, 4)
+
+  await signers[0].append(b4a.from('0'))
+  await signers[1].append(b4a.from('0'))
+
+  const batch = core.session({ name: 'batch' })
+  await batch.append(b4a.from('0'))
+
+  const sigBatch = batch.state.createTreeBatch()
+
+  const sig = await core.core.verifier.sign(sigBatch, signers[0].keyPair)
+  const sig2 = await core.core.verifier.sign(sigBatch, signers[1].keyPair)
+
+  const proof = await partialSignature(batch, 0, 1, sigBatch.length, sig)
+  const proof2 = await partialSignature(batch, 1, 1, sigBatch.length, sig2)
+
+  await t.exception(core.append(b4a.from('0'), { signature: assemblev3([proof, proof2]) }))
+
+  await core.append(b4a.from('0'), { signature: core.core.verifier.assemble([proof, proof2]) })
+
+  t.is(core.length, 1)
+
+  const clone = await create(t, { manifest })
+
+  replicate(core, clone, t)
+
+  t.alike(await clone.get(0), b4a.from('0'))
+
+  await batch.close()
 })
 
 function createMultiManifest(signers, prologue = null) {
