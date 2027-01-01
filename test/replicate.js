@@ -14,6 +14,7 @@ const { makeStreamPair } = require('./helpers/networking.js')
 const crypto = require('hypercore-crypto')
 const { once } = require('events')
 const Hypercore = require('../')
+const Bitfield = require('../lib/bitfield')
 
 const DEBUG = false
 
@@ -1888,6 +1889,34 @@ test('replication updates on core copy', async function (t) {
 
   await t.execution(promise)
 })
+
+for (const sparse of [false, true]) {
+  test(`replicate a reopened prologue across bitfield pages (sparse: ${sparse})`, async function (t) {
+    const src = await create(t)
+    const last = Bitfield.BITS_PER_PAGE
+    await src.append(new Array(last).fill('a').concat('last'))
+    if (sparse) await src.clear(0, last)
+
+    const manifest = { prologue: { hash: await src.treeHash(), length: src.length } }
+    const open = await createStored(t)
+    const copy = await open({ manifest })
+    await copy.ready()
+    await copy.core.copyPrologue(src.state)
+    await copy.close()
+
+    const reopened = await open()
+    t.teardown(() => reopened.close())
+    await reopened.ready()
+    t.is(reopened.contiguousLength, src.contiguousLength)
+    t.is(await reopened.has(0), !sparse)
+    t.is(await reopened.has(last - 1), !sparse)
+    t.ok(await reopened.has(last))
+
+    const peer = await create(t, { manifest })
+    replicate(reopened, peer, t)
+    t.alike(await peer.get(last, { timeout: 5000 }), b4a.from('last'))
+  })
+}
 
 test('treeHash gets the last block if not yet available', async function (t) {
   const a = await create(t)
