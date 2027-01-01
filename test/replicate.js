@@ -233,6 +233,20 @@ test('paused peer requesting a cleared block', async function (t) {
   t.ok(b.replicator.peers[0].stats.notAvailableBackoffs > 0, 'answered with no data')
 })
 
+test('paused peer requesting a block with the upgrade', async function (t) {
+  const a = await create(t)
+  await a.append('a')
+
+  const b = await create(t, a.key, { allowLatestBlock: true })
+  replicate(a, b, t)
+  await b.get(0)
+
+  await a.append('b')
+  a.replicator.peers[0].paused = true // after the block was announced
+
+  t.ok(await until(() => b.length === 2), 'upgraded')
+})
+
 test('invalidRequests backoff (slow)', async function (t) {
   // Note: warnings about replication stream errors are expected
   // for this test, since we force them
@@ -3741,6 +3755,135 @@ test('a timed out get does not swallow the next block request', async function (
 
   const block = await b.get(7, { timeout: 3000 }).catch((err) => err.code)
   t.alike(block, b4a.from('h'))
+})
+
+test('a timed out get does not lose the upgrade', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b'])
+
+  const b = await create(t, a.key)
+  replicateDebugStream(a, b, t, { latency: 100 })
+  await b.get(1)
+
+  // requested with the upgrade after 100ms, answered after 300ms
+  const get = b.get(2, { timeout: 200 })
+  await a.append('c')
+  await t.exception(get, /REQUEST_TIMEOUT/)
+
+  t.ok(await until(() => b.length === 3), 'upgraded')
+})
+
+test('a timed out get does not hold back the upgrade', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b'])
+
+  const b = await create(t, a.key, { inflightRange: [1, 1] })
+  replicateDebugStream(a, b, t, { latency: 100 })
+  await b.update({ wait: true })
+  await b.get(1)
+
+  // takes the only slot until after the append is announced
+  const get = b.get(0, { timeout: 150 })
+  await a.append('c')
+  await t.exception(get, /REQUEST_TIMEOUT/)
+
+  t.ok(await until(() => b.length === 3), 'upgraded')
+})
+
+test('a hotswapped block does not lose the upgrade', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b'])
+
+  const c = await create(t, a.key, { eagerUpgrade: false }) // stays at length 2
+  replicate(a, c, t)
+  await c.get(1)
+
+  const b = await create(t, a.key, { inflightRange: [1, 1] })
+  replicateDebugStream(a, b, t, { latency: 100 })
+  await b.update({ wait: true })
+
+  // one at a time, so the second block is requested with the upgrade
+  const first = b.get(0)
+  await a.append('c')
+  const second = b.get(1)
+  await first
+
+  replicate(b, c, t) // faster
+  await second
+
+  t.ok(await until(() => b.length === 3), 'upgraded')
+})
+
+test('a retried block does not lose the upgrade', async function (t) {
+  const a = await create(t)
+  await a.append('a')
+
+  const b = await create(t, a.key, { allowLatestBlock: true })
+  replicate(a, b, t)
+  await b.get(0)
+
+  const verify = b.core.verify
+  b.core.verify = function () {
+    b.core.verify = verify
+    return false // not applicable, so it is retried
+  }
+
+  await a.append('b')
+
+  t.ok(await until(() => b.length === 2), 'upgraded')
+})
+
+test('a timed out get does not hold back a range', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b'])
+
+  const b = await create(t, a.key)
+  replicateDebugStream(a, b, t, { latency: 100 })
+  await b.get(1)
+
+  // both wait for the same block
+  const range = b.download({ start: 0, end: 1 })
+  await t.exception(b.get(0, { timeout: 100 }), /REQUEST_TIMEOUT/)
+
+  t.ok(await range.done(), 'downloaded')
+})
+
+test('a timed out get does not hold back other gets', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c'])
+
+  const b = await create(t, a.key, { inflightRange: [1, 1] })
+  replicateDebugStream(a, b, t, { latency: 100 })
+  await b.get(2)
+
+  const first = b.get(0, { timeout: 150 })
+  t.ok(await until(() => b.replicator.peers[0].inflight === 1), 'takes the only slot')
+  const second = b.get(1)
+  await t.exception(first, /REQUEST_TIMEOUT/)
+
+  t.alike(await second, b4a.from('b'))
+})
+
+test('a hotswapped block does not hold back other gets', async function (t) {
+  const a = await create(t)
+  await a.append(['a', 'b', 'c'])
+
+  const c = await create(t, a.key)
+  replicate(a, c, t)
+  await c.get(0) // never gets the second block
+
+  const b = await create(t, a.key, { inflightRange: [1, 1] })
+  replicateDebugStream(a, b, t, { latency: 100 })
+  await b.get(2)
+
+  const first = b.get(0)
+  t.ok(await until(() => b.replicator.peers[0].inflight === 1), 'takes the only slot')
+  const second = b.get(1)
+
+  replicate(b, c, t) // faster
+  await first
+
+  t.alike(await second, b4a.from('b'))
 })
 
 test('stream that closes while the core opens is not attached', async function (t) {
